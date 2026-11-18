@@ -252,7 +252,34 @@ button.kpi:active{transform:scale(.985)}
 .danger-zone{border:1.5px solid var(--bad);border-radius:14px;padding:14px;display:grid;gap:10px;background:var(--bad-soft)}
 .danger-zone b{color:var(--bad);font-family:var(--f-display)}
 .btn.red{background:var(--bad);border-color:var(--bad);color:#fff}
-.askpaid{text-align:center;padding:12px 0 4px}.askpaid .ap-q{font:600 19px var(--f-body);margin-bottom:6px}.askpaid .ap-amt{font:800 30px var(--f-display);color:var(--navy,#1b2a6b);margin-bottom:18px}.askpaid .btn{margin-bottom:10px;min-height:52px}
+.money.credit{color:var(--good)}
+.credit-row{border-top:1px dashed var(--line);padding-top:10px;margin-top:10px}
+.rep{display:flex;flex-direction:column;gap:12px}
+.rep .rep-g{width:100%}
+.rep-head{display:flex;flex-direction:column;gap:2px}
+.rep-head span{font-size:13px;color:var(--muted);font-weight:600}
+.rep-head b{font-family:var(--f-display);font-size:30px;font-weight:800;color:var(--fg);line-height:1.15}
+.rep-head i{font-style:normal;font-size:13px;color:var(--muted)}
+.rep-head em{font-style:normal;font-weight:700}.rep-head em.up{color:var(--good)}.rep-head em.down{color:var(--bad)}
+.rep-mini{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.rep-mini div{background:var(--surface-2);border-radius:10px;padding:8px 10px;min-width:0}
+.rep-mini span{display:block;font-size:11px;color:var(--muted);font-weight:600;text-transform:uppercase;letter-spacing:.06em}
+.rep-mini b{font-size:15px;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block}
+.rep-mini b.neg{color:var(--bad)}
+.rep-chart{width:100%;height:auto;display:block;overflow:visible}
+.rep-chart .rg{stroke:var(--line);stroke-width:1}
+.rep-chart .ry{font-size:9.5px;fill:var(--muted);text-anchor:end;font-variant-numeric:tabular-nums}
+.rep-chart .rx{font-size:9.5px;fill:var(--muted);text-anchor:middle}
+.rep-chart .rx2{font-size:9px;fill:var(--muted);text-anchor:middle;opacity:.8}
+.rep-chart .rb{cursor:pointer;outline:none}
+.rep-chart .hit{fill:transparent}
+.rep-chart .bar{fill:var(--teal);opacity:.42;transition:opacity .15s}
+.rep-chart .rb:hover .bar,.rep-chart .rb:focus-visible .bar{opacity:.7}
+.rep-chart .rb.on .bar{opacity:1}
+.rep-chart .rb.on .rx{fill:var(--fg);font-weight:700}
+.rep-top{display:flex;flex-direction:column}.rep-top>b{font-size:13px;margin-bottom:2px}
+.rep-tbl{min-width:0;font-size:13px}.rep-tbl th,.rep-tbl td{padding-left:6px;padding-right:6px;white-space:nowrap}.rep-tbl th:first-child,.rep-tbl td:first-child{padding-left:12px}.rep-tbl th:last-child,.rep-tbl td:last-child{padding-right:12px}.rep-tbl tr[data-act]{cursor:pointer}.rep-tbl tr.sel td{background:rgba(15,159,176,.09);font-weight:700}
+.askpaid{text-align:center;padding:12px 0 4px}.askpaid .ap-q{font:600 19px var(--f-body);margin-bottom:6px}.askpaid .ap-amt{font:800 30px var(--f-display);color:var(--fg);margin-bottom:18px}.askpaid .btn{margin-bottom:10px;min-height:52px}
 .btn.outline-red{color:var(--bad);border-color:var(--bad);background:var(--surface)}
 .warnbox{border-radius:14px;padding:14px;background:var(--bad-soft);color:var(--fg);display:grid;gap:8px}
 .warnbox ul{margin:0;padding-left:18px;display:grid;gap:3px;font-size:14px}

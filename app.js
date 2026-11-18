@@ -4,7 +4,7 @@
 const KIT=10;
 const APP_SCHEMA=3;
 const CAPS={red:'#c8202a',purple:'#7a3fc4',silver:'#a9b0b8',gold:'#d49a1c',teal:'#16968a',yellow:'#e6c619',blue:'#3a8fd6',green:'#2e9d3c',pink:'#d6458a',orange:'#e26a12',amber:'#c97b17'};
-const S={photos:{},products:[],purchases:[],sales:[],adjustments:[],fx:null,tab:'purchases',salesQ:'',invQ:'',invF:'all',saveErr:false,cleared:false,schema:APP_SCHEMA};
+const S={photos:{},products:[],purchases:[],sales:[],adjustments:[],fx:null,tab:'purchases',salesQ:'',invQ:'',invF:'all',rep:{g:(()=>{try{return localStorage.getItem('nova-rep-g')||'month'}catch(_){return 'month'}})(),sel:null},saveErr:false,cleared:false,schema:APP_SCHEMA};
 const TABS=['purchases','sales','unpaid','inventory','financials'];
 
 /* ---------- helpers ---------- */
@@ -30,6 +30,15 @@ const initials=s=>String(s).trim().split(/\s+/).slice(0,2).map(w=>w[0]||'').join
 const prod=id=>S.products.find(p=>p.id===id);
 const photoOf=p=>p?(S.photos[p.id]||(window.NOVA_PHOTOS||{})[p.id]||null):null;
 const label=p=>p?(p.name+(p.strength?' '+p.strength:'')):'Unknown item';
+/* Purchase discount % and credits (v4.4). Stored line costs stay as entered; the reduction is applied when reading.
+   Purchases saved before v4.4 have neither field, so they read as 0 and nothing about them changes. */
+const pItems=p=>num(p.itemsCAD)||sum(p.items||[],i=>i.lineCAD);
+const pDiscPct=p=>Math.min(100,Math.max(0,num(p.discountPct)));
+const pDisc=p=>pItems(p)*pDiscPct(p)/100;
+const pCredits=p=>Array.isArray(p.credits)?p.credits:[];
+const pCred=p=>sum(pCredits(p),c=>c.cad);
+const pNet=p=>num(p.totalCAD)-pDisc(p)-pCred(p);
+const lineLanded=(i,p)=>{const it=pItems(p);return num(i.landedCAD)-num(i.lineCAD)*pDiscPct(p)/100-(it?pCred(p)*num(i.lineCAD)/it:0)};
 const lineName=i=>(!i.name||i.name==='Unknown item')&&prod(i.productId)?label(prod(i.productId)):(i.name||'Unknown item');
 const capColor=p=>CAPS[p?.cap]||p?.cap||'var(--teal)';
 const CAT_ORDER={peptide:0,bac:1,other:2};
@@ -48,7 +57,7 @@ function stats(excludeSaleId){
   const m={};
   const blank=()=>({bought:0,cost:0,sold:0,soldPaid:0,revPaid:0,adjIn:0,adjOut:0,personal:0,damaged:0,recount:0,pending:0});
   const g=id=>m[id]||(m[id]=blank());
-  S.purchases.forEach(p=>(p.items||[]).forEach(it=>{const s=g(it.productId);s.bought+=num(it.units);s.cost+=num(it.landedCAD)}));
+  S.purchases.forEach(p=>(p.items||[]).forEach(it=>{const s=g(it.productId);s.bought+=num(it.units);s.cost+=lineLanded(it,p)}));
   S.sales.forEach(sa=>{const st=ST(sa);if(st==='cancelled')return;const f=1-num(sa.discountPct)/100;
     (sa.items||[]).forEach(it=>{const s=g(it.productId),q=num(it.qty);
       if(st==='open'){if(sa.id!==excludeSaleId)s.pending+=q}
@@ -77,7 +86,7 @@ function finance(){
   const F={st,paid:done.filter(isPaid),unpaid:done.filter(s=>!isPaid(s)),open:S.sales.filter(s=>ST(s)==='open')};
   F.revenue=sum(F.paid,s=>s.total);F.grossSales=sum(F.paid,s=>s.subtotal);F.discounts=sum(F.paid,s=>s.discount);
   F.owed=sum(F.unpaid,s=>s.total);F.openValue=sum(F.open,s=>s.total);
-  F.expenses=sum(S.purchases,p=>p.totalCAD);F.shipping=sum(S.purchases,p=>p.shippingCAD);
+  F.expenses=sum(S.purchases,pNet);F.shipping=sum(S.purchases,p=>p.shippingCAD);F.pDisc=sum(S.purchases,pDisc);F.pCred=sum(S.purchases,pCred);
   F.cat={peptide:0,bac:0,other:0};
   S.purchases.forEach(p=>(p.items||[]).forEach(i=>{const c=prod(i.productId)?.category||i.category||'peptide';F.cat[c]=(F.cat[c]||0)+num(i.lineCAD)}));
   F.usdOrders=S.purchases.filter(p=>(p.items||[]).some(i=>i.currency==='USD')||(p.shippingCurrency==='USD'&&num(p.shipping))).length;
@@ -99,7 +108,7 @@ function finance(){
   const M={};const mo=k=>M[k]||(M[k]={r:0,e:0,c:0,l:0});
   F.paid.forEach(s=>{const k=String(s.paidDate||s.date||'').slice(0,7);if(k.length!==7)return;const x=mo(k);x.r+=num(s.total);
     (s.items||[]).forEach(i=>x.c+=num(i.qty)*st.get(i.productId).avg)});
-  S.purchases.forEach(p=>{const k=String(p.date||'').slice(0,7);if(k.length===7)mo(k).e+=num(p.totalCAD)});
+  S.purchases.forEach(p=>{const k=String(p.date||'').slice(0,7);if(k.length===7)mo(k).e+=pNet(p)});
   S.adjustments.forEach(a=>{const q=num(a.qty);const k=String(a.date||'').slice(0,7);if(q<0&&k.length===7)mo(k).l+=-q*st.get(a.productId).avg});
   F.months=Object.keys(M).sort().reverse().map(k=>({k,...M[k],n:M[k].r-M[k].c-M[k].l}));
   F.rows.sort((a,b)=>b.s.revPaid-a.s.revPaid||b.s.bought-a.s.bought);
@@ -135,7 +144,7 @@ const salePill=s=>{const st=ST(s);if(st==='open')return'<span class="pill open">
 /* ---------- Purchases ---------- */
 function vPurchases(){
   const list=[...S.purchases].sort(byDateDesc);
-  const total=sum(list,p=>p.totalCAD),units=sum(list,p=>sum(p.items||[],i=>i.units));
+  const total=sum(list,pNet),units=sum(list,p=>sum(p.items||[],i=>i.units));
   return `${banner()}
   <div class="head"><div><h1>Purchases</h1><p>USD converts to CAD at the rate saved on each order. BAC water is logged in CAD.</p></div>
   <button class="btn primary" data-act="new-purchase">+ New purchase</button></div>
@@ -147,14 +156,18 @@ function cardPurchase(p){
   const names=items.map(lineName).slice(0,3).join(', ')+(items.length>3?` +${items.length-3} more`:'');
   return `<details class="card"><summary>
     <div class="sum-main"><b>${esc(fmtDate(p.date))}${p.supplier?' · '+esc(p.supplier):''}</b><small>${esc(names)||'Shipping only'}</small></div>
-    <div class="sum-amt">${cad(p.totalCAD)}<small>${units} units</small></div>${chev}</summary>
+    <div class="sum-amt">${cad(pNet(p))}<small>${units} units</small></div>${chev}</summary>
     <div class="detail"><div class="lines">
-    ${items.map(i=>`<div class="line"><div>${esc(lineName(i))}<small>${i.mode==='kit'?`${i.qty} kit${i.qty==1?'':'s'} · ${i.units} vials`:`${i.qty} single${i.qty==1?'':'s'}`} @ ${cur(num(i.unitCost),i.currency)}${i.mode==='kit'?'/kit':''}</small></div><div class="money">${cad(i.lineCAD)}<small style="text-align:right">${cad(num(i.landedCAD)/(num(i.units)||1))}/unit landed</small></div></div>`).join('')}
+    ${items.map(i=>`<div class="line"><div>${esc(lineName(i))}<small>${i.mode==='kit'?`${i.qty} kit${i.qty==1?'':'s'} · ${i.units} vials`:`${i.qty} single${i.qty==1?'':'s'}`} @ ${cur(num(i.unitCost),i.currency)}${i.mode==='kit'?'/kit':''}</small></div><div class="money">${cad(i.lineCAD)}<small style="text-align:right">${cad(lineLanded(i,p)/(num(i.units)||1))}/unit landed</small></div></div>`).join('')}
     ${num(p.shipping)?`<div class="line"><div>Shipping<small>${cur(num(p.shipping),p.shippingCurrency)}</small></div><div class="money">${cad(p.shippingCAD)}</div></div>`:''}
+    ${pDiscPct(p)?`<div class="line"><div>Discount ${pct(pDiscPct(p))}<small>off the items</small></div><div class="money credit">−${cad(pDisc(p))}</div></div>`:''}
+    ${pCredits(p).map(c=>`<div class="line"><div>Credit${c.note?' · '+esc(c.note):''}<small>${cur(num(c.amount),c.currency)}</small></div><div class="money credit">−${cad(c.cad)}</div></div>`).join('')}
+    ${pDiscPct(p)||pCredits(p).length?`<div class="line"><div><b>Order total</b></div><div class="money"><b>${cad(pNet(p))}</b></div></div>`:''}
     </div>
     <div class="sub"><label>Date <input class="dateedit" type="date" data-editdate="purchases" data-id="${esc(p.id)}" value="${esc(p.date)}"></label></div>
     <div class="sub"><span>${items.some(i=>i.currency==='USD')||p.shippingCurrency==='USD'?`Rate 1 USD = ${num(p.fxRate).toFixed(4)} CAD`:'Paid in CAD'}${p.note?' · '+esc(p.note):''}</span>
-    <button class="btn danger" data-act="del" data-col="purchases" data-id="${esc(p.id)}">Delete</button></div></div></details>`;
+    <span class="row"><button class="btn sm" data-act="pa-open" data-id="${esc(p.id)}">${pDiscPct(p)||pCredits(p).length?'Edit discount / credit':'+ Discount / credit'}</button>
+    <button class="btn danger" data-act="del" data-col="purchases" data-id="${esc(p.id)}">Delete</button></span></div></div></details>`;
 }
 
 /* ---------- Sales ---------- */
@@ -284,6 +297,7 @@ function vFinancials(){
     ${tile('losses','Used or lost',cad(F.lossCost),'',plural(F.personalUnits+F.damagedUnits+F.recountUnits,'unit'))}
     ${tile('margin','Margin',pct(F.margin),'',`net ${pct(F.netMargin)}`)}
   </div>
+  ${salesReport(F)}
   ${F.negUnits?`<div class="banner">${plural(F.negUnits,'unit')} more sold or pulled than bought. Check Inventory for items below zero.</div>`:''}
   <h2>Where the money went</h2>
   <div class="panel split"><div class="lines">
@@ -291,6 +305,7 @@ function vFinancials(){
     <div class="line"><div>BAC water</div><div class="money">${cad(F.cat.bac)}</div></div>
     <div class="line"><div>Supplies & other</div><div class="money">${cad(F.cat.other)}</div></div>
     <div class="line"><div>Shipping</div><div class="money">${cad(F.shipping)}</div></div>
+    ${r2(F.pDisc+F.pCred)?`<div class="line"><div>Purchase discounts & credits</div><div class="money credit">−${cad(F.pDisc+F.pCred)}</div></div>`:''}
     <div class="line"><div><b>Total expenses</b></div><div class="money">${cad(F.expenses)}</div></div>
   </div></div>
   <h2>By month</h2>
@@ -305,6 +320,69 @@ function vFinancials(){
   ${F.rows.map(({p,s,cogs,profit})=>`<tr><td>${esc(label(p))}</td><td class="n">${s.bought}</td><td class="n">${s.soldPaid}</td><td class="n">${cad(s.avg)}</td><td class="n">${cad(s.revPaid)}</td><td class="n ${r2(profit)>=0?'pos':'neg'}">${cad(profit)}</td><td class="n">${cogs?pct(profit/cogs*100):'—'}</td></tr>`).join('')}
   </tbody></table></div>`:empty('Nothing to compare yet','Per-product markup shows after your first purchase.')}
   <div class="foot">Research only · Not for human use</div>`;
+}
+
+/* ---------- Sales report: finished sales by day / week / month / year ---------- */
+const cad0=n=>(Math.round(n)<0?'−':'')+'$'+Math.abs(Math.round(n)).toLocaleString('en-CA');
+const ymd=d=>d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
+const pdate=s=>{const [y,m,d]=String(s).split('-').map(Number);return new Date(y,(m||1)-1,d||1)};
+const REP={
+  day:{n:14,key:s=>s.slice(0,10),step:(k,i)=>{const d=pdate(k);d.setDate(d.getDate()+i);return ymd(d)},
+    ax:k=>String(pdate(k).getDate()),ax2:k=>pdate(k).toLocaleDateString('en-CA',{weekday:'narrow'}),
+    long:k=>pdate(k).toLocaleDateString('en-CA',{weekday:'short',month:'short',day:'numeric',year:'numeric'}),short:k=>pdate(k).toLocaleDateString('en-CA',{weekday:'short',month:'short',day:'numeric'}),word:'day'},
+  week:{n:12,key:s=>{const d=pdate(s);d.setDate(d.getDate()-((d.getDay()+6)%7));return ymd(d)},step:(k,i)=>{const d=pdate(k);d.setDate(d.getDate()+7*i);return ymd(d)},
+    ax:k=>pdate(k).toLocaleDateString('en-CA',{month:'short',day:'numeric'}).replace(/\.$/,''),ax2:()=>'',
+    long:k=>{const a=pdate(k),b=pdate(k);b.setDate(b.getDate()+6);const f=d=>d.toLocaleDateString('en-CA',{month:'short',day:'numeric'});return `Week of ${f(a)} – ${f(b)}, ${b.getFullYear()}`},short:k=>{const a=pdate(k),b=pdate(k);b.setDate(b.getDate()+6);const f=d=>d.toLocaleDateString('en-CA',{month:'short',day:'numeric'});return `${f(a)} – ${f(b)}`},word:'week'},
+  month:{n:12,key:s=>s.slice(0,7),step:(k,i)=>{const [y,m]=k.split('-').map(Number);const d=new Date(y,m-1+i,1);return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')},
+    ax:k=>{const [y,m]=k.split('-').map(Number);return new Date(y,m-1,1).toLocaleDateString('en-CA',{month:'short'}).replace(/\.$/,'')},ax2:k=>k.endsWith('-01')?k.slice(0,4):'',
+    long:k=>{const [y,m]=k.split('-').map(Number);return new Date(y,m-1,1).toLocaleDateString('en-CA',{month:'long',year:'numeric'})},short:k=>{const [y,m]=k.split('-').map(Number);return new Date(y,m-1,1).toLocaleDateString('en-CA',{month:'short',year:'numeric'})},word:'month'},
+  year:{n:0,key:s=>s.slice(0,4),step:(k,i)=>String(+k+i),ax:k=>k,ax2:()=>'',long:k=>k,short:k=>k,word:'year'}
+};
+function repData(F,g){
+  const R=REP[g],st=F.st,now=R.key(today());
+  const done=S.sales.filter(s=>ST(s)==='completed'&&/^\d{4}-\d\d-\d\d/.test(String(s.date||'')));
+  const B=new Map();const bk=k=>B.get(k)||(B.set(k,{k,orders:0,units:0,sales:0,paid:0,cost:0,items:{}}),B.get(k));
+  done.forEach(s=>{const x=bk(R.key(String(s.date)));x.orders++;x.sales+=num(s.total);if(isPaid(s))x.paid+=num(s.total);const f=1-num(s.discountPct)/100;
+    (s.items||[]).forEach(i=>{const q=num(i.qty);x.units+=q;x.cost+=q*st.get(i.productId).avg;const it=x.items[i.productId]||(x.items[i.productId]={q:0,v:0});it.q+=q;it.v+=q*num(i.unitPrice)*f})});
+  let keys;
+  if(g==='year'){const ys=[...B.keys()].map(Number);const lo=Math.min(+now,...ys);keys=[];for(let y=lo;y<=+now;y++)keys.push(String(y));keys=keys.slice(-8)}
+  else{keys=[];for(let i=R.n-1;i>=0;i--)keys.push(R.step(now,-i))}
+  const rows=keys.map(k=>{const x=B.get(k)||{k,orders:0,units:0,sales:0,paid:0,cost:0,items:{}};return{...x,profit:x.sales-x.cost}});
+  return{R,now,rows,B};
+}
+function salesReport(F){
+  const g=S.rep.g,{R,now,rows}=repData(F,g);
+  const sel=rows.find(r=>r.k===S.rep.sel)||rows[rows.length-1];
+  const si=rows.indexOf(sel),prev=si>0?rows[si-1]:null;
+  const chg=prev&&prev.sales?(sel.sales-prev.sales)/prev.sales*100:null;
+  const mx=Math.max(1,...rows.map(r=>r.sales));
+  // nice axis max
+  const mag=Math.pow(10,Math.floor(Math.log10(mx))),top=[1,2,2.5,5,10].map(m=>m*mag).find(v=>v>=mx)||mx;
+  const W=340,H=150,padL=40,padB=30,padT=8,cw=(W-padL-4)/rows.length,bw=Math.max(6,Math.min(26,cw*0.62));
+  const y=v=>padT+(H-padB-padT)*(1-v/top);
+  const grid=[0,top/2,top].map(v=>`<line x1="${padL}" x2="${W-2}" y1="${y(v)}" y2="${y(v)}" class="rg"/><text x="${padL-6}" y="${y(v)+3.5}" class="ry">${v>=1000?(v/1000).toLocaleString('en-CA')+'k':Math.round(v)}</text>`).join('');
+  const bars=rows.map((r,i)=>{const cx=padL+cw*i+cw/2,h=Math.max(r.sales?2:0,(H-padB-padT)*r.sales/top),isS=r===sel;
+    const showAx=g==='day'||g==='year'||rows.length<=8||i%2===(rows.length-1)%2;
+    return `<g class="rb${isS?' on':''}" data-act="rep-pick" data-k="${r.k}" role="button" tabindex="0" aria-label="${esc(R.long(r.k))}: ${cad(r.sales)}">
+      <rect class="hit" x="${padL+cw*i}" y="0" width="${cw}" height="${H}"/>
+      ${h?`<path class="bar" d="M${cx-bw/2},${H-padB} V${H-padB-h+Math.min(4,h)} q0,-${Math.min(4,h)} ${Math.min(4,bw/2)},-${Math.min(4,h)} H${cx+bw/2-Math.min(4,bw/2)} q${Math.min(4,bw/2)},0 ${Math.min(4,bw/2)},${Math.min(4,h)} V${H-padB} Z"/>`:''}
+      ${showAx?`<text x="${cx}" y="${H-padB+13}" class="rx">${esc(R.ax(r.k))}</text>`:''}${R.ax2(r.k)?`<text x="${cx}" y="${H-padB+25}" class="rx2">${esc(R.ax2(r.k))}</text>`:''}</g>`}).join('');
+  const top5=Object.entries(sel.items).sort((a,b)=>b[1].v-a[1].v).slice(0,5);
+  const isNow=sel.k===now;
+  return `<h2>Sales report</h2>
+  <div class="panel rep">
+    <div class="seg rep-g" role="group" aria-label="Group sales by">${[['day','Day'],['week','Week'],['month','Month'],['year','Year']].map(([v,l])=>`<button data-act="rep-g" data-v="${v}" aria-pressed="${g===v}">${l}</button>`).join('')}</div>
+    <div class="rep-head"><span>${isNow?`This ${R.word} · `:''}${esc(R.long(sel.k))}</span>
+      <b>${cad(sel.sales)}</b>
+      <i>${plural(sel.orders,'sale')} · ${plural(sel.units,'vial')}${chg!=null?` · <em class="${chg>=0?'up':'down'}">${chg>=0?'▲':'▼'} ${pct(Math.abs(chg))}</em> vs previous ${R.word}`:prev&&!prev.sales&&sel.sales?` · up from ${cad(0)} the previous ${R.word}`:''}</i></div>
+    <div class="rep-mini"><div><span>Gross profit</span><b class="${r2(sel.profit)<0?'neg':''}">${cad(sel.profit)}</b></div><div><span>Paid</span><b>${cad(sel.paid)}</b></div><div><span>Unpaid</span><b>${cad(sel.sales-sel.paid)}</b></div></div>
+    <svg class="rep-chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Sales by ${R.word}">${grid}${bars}</svg>
+    <div class="note">Tap a bar to see that ${R.word}. Finished sales by sale date, after discounts, paid and unpaid. Open orders aren’t counted.</div>
+    ${top5.length?`<div class="rep-top"><b>Top sellers ${isNow?`this ${R.word}`:'in this '+R.word}</b>${top5.map(([pid,v])=>`<div class="line"><div>${esc(label(prod(pid)))}<small>${plural(v.q,'vial')}</small></div><div class="money">${cad(v.v)}</div></div>`).join('')}</div>`:''}
+  </div>
+  ${(()=>{const shown=[...rows].reverse().filter(r=>r.orders);return shown.length?`<div class="tbl-wrap"><table class="rep-tbl"><thead><tr><th>${R.word[0].toUpperCase()+R.word.slice(1)}</th><th class="n">Sales</th><th class="n">Vials</th><th class="n">Total</th><th class="n">Profit</th></tr></thead><tbody>
+  ${shown.map(r=>`<tr class="${r===sel?'sel':''}" data-act="rep-pick" data-k="${r.k}"><td>${esc(R.short(r.k))}</td><td class="n">${r.orders}</td><td class="n">${r.units}</td><td class="n">${cad0(r.sales)}</td><td class="n ${r2(r.profit)<0?'neg':'pos'}">${cad0(r.profit)}</td></tr>`).join('')}
+  </tbody></table></div>`:`<div class="note">No finished sales in the ${rows.length} ${R.word}s shown.</div>`})()}`;
 }
 
 /* ---------- explanations ---------- */
@@ -327,7 +405,7 @@ function explain(k){
       topRows(F.rows,r=>r.s.revPaid).length?`<h2>Top items by revenue</h2><div class="eq">${topRows(F.rows,r=>r.s.revPaid).map(r=>ln('',`${esc(label(r.p))} · ${r.s.soldPaid} sold`,cad(r.s.revPaid))).join('')}</div>`:''],
     cogs:['Cost of goods sold',`Cost of goods sold = Units sold (paid) × that item’s average cost per unit`,
       topRows(F.rows,r=>r.cogs,40).map(r=>ln('+',`${esc(label(r.p))}: ${r.s.soldPaid} × ${cad(r.s.avg)}`,cad(r.cogs))).join('')+ln('=','Cost of goods sold',cad(F.cogs),1),
-      inex(['Each item’s average landed cost: purchase price converted to CAD at the order’s rate, plus its share of shipping','Only items in paid sales'],['Items in unpaid sales (their cost moves here once paid)','Personal use, damaged or lost stock (shown under Used or lost)']),
+      inex(['Each item’s average landed cost: purchase price converted to CAD at the order’s rate, plus its share of shipping, less any purchase discount or credit','Only items in paid sales'],['Items in unpaid sales (their cost moves here once paid)','Personal use, damaged or lost stock (shown under Used or lost)']),
       `<div class="note">Average cost = everything you’ve paid for an item, shipping included ÷ the number of units bought.</div>`],
     gross:['Gross profit',`Gross profit = Revenue − Cost of goods sold`,
       ln('','Revenue (paid sales)',cad(F.revenue))+ln('−','Cost of goods sold',cad(F.cogs))+ln('=','Gross profit',cad(F.gross),1),
@@ -339,8 +417,8 @@ function explain(k){
       ln('','Gross profit',cad(F.gross))+ln('÷','Revenue',cad(F.revenue))+ln('=','Gross margin',pct(F.margin),1)+ln('','Net margin (Net profit ÷ Revenue)',pct(F.netMargin)),
       inex(['Paid sales only'],['Unpaid and open orders']),`<div class="note">Margin is the share of each sale you keep after the vial’s cost. Markup compares profit to cost instead.</div>`],
     expenses:['Expenses',`Expenses = Every purchase order, in CAD, including shipping`,
-      ln('','Peptides',cad(F.cat.peptide))+ln('+','BAC water',cad(F.cat.bac))+ln('+','Supplies & other',cad(F.cat.other))+ln('+','Shipping',cad(F.shipping))+ln('=',`Expenses (${plural(S.purchases.length,'order')})`,cad(F.expenses),1),
-      inex([`USD amounts converted at the rate saved on each order (${plural(F.usdOrders,'order')} in USD)`,'CAD purchases like BAC water as paid','Shipping'],['Stock added by hand (it has no purchase cost)']),
+      ln('','Peptides',cad(F.cat.peptide))+ln('+','BAC water',cad(F.cat.bac))+ln('+','Supplies & other',cad(F.cat.other))+ln('+','Shipping',cad(F.shipping))+(r2(F.pDisc)?ln('−','Purchase discounts',cad(F.pDisc)):'')+(r2(F.pCred)?ln('−','Supplier credits',cad(F.pCred)):'')+ln('=',`Expenses (${plural(S.purchases.length,'order')})`,cad(F.expenses),1),
+      inex([`USD amounts converted at the rate saved on each order (${plural(F.usdOrders,'order')} in USD)`,'CAD purchases like BAC water as paid','Shipping','Discounts and credits taken off'],['Stock added by hand (it has no purchase cost)']),
       `<h2>Where that money is now</h2><div class="eq">${ln('','Sold and paid (cost of goods sold)',cad(F.cogs))+ln('+','Sold, waiting for payment',cad(F.unpaidCost))+ln('+','Used or lost',cad(F.lossCost))+ln('+','Still in stock',cad(F.stockValue))+
       (r2(F.addedValue)?ln('−','Stock added by hand, valued at average cost',cad(F.addedValue)):'')+ln('=','Accounted for',cad(F.cogs+F.unpaidCost+F.lossCost+F.stockValue-F.addedValue),1)}</div>
       ${Math.abs(r2(F.cogs+F.unpaidCost+F.lossCost+F.stockValue-F.addedValue-F.expenses))>0.01?`<div class="note">The small difference comes from items sold or pulled below zero stock.</div>`:''}`],
@@ -381,7 +459,7 @@ function route(){const h=location.hash.slice(1);S.tab=TABS.includes(h)?h:'purcha
 /* ---------- sheet ---------- */
 const SHEET={refresh:null};
 function openSheet(title,fn,opts={}){$('#sheet-title').textContent=title;SHEET.refresh=opts.liveRefresh?fn:null;$('#sheet').hidden=false;document.body.style.overflow='hidden';fn();$('#sheet').scrollTop=0}
-function closeSheet(){$('#sheet').hidden=true;document.body.style.overflow='';SHEET.refresh=null;PF=null;SF=null;AF=null;NI=null;IMP=null;RS=null}
+function closeSheet(){$('#sheet').hidden=true;document.body.style.overflow='';SHEET.refresh=null;PF=null;PA=null;SF=null;AF=null;NI=null;IMP=null;RS=null}
 const body=()=>$('#sheet-body');
 
 function productOptions(sel,{withNew=false,sale=null}={}){
@@ -429,10 +507,50 @@ function calcPF(){
   const fx=num(PF.fx)||0;
   const lines=PF.lines.map(l=>{const q=num(l.qty),c=num(l.cost);const units=Math.round(q*(l.mode==='kit'?KIT:1)*1000)/1000;const cad=q*c*(l.cur==='USD'?fx:1);return{...l,units,cad}});
   const shipCAD=num(PF.ship)*(PF.shipCur==='USD'?fx:1),items=sum(lines,l=>l.cad);
-  lines.forEach(l=>l.landed=l.cad+(items?shipCAD*l.cad/items:(lines.length?shipCAD/lines.length:0)));
-  return{lines,shipCAD,items,total:items+shipCAD};
+  const d=adjPct(PF),discCAD=items*d/100,credCAD=adjCred(PF,fx),extra=shipCAD-credCAD;
+  lines.forEach(l=>l.landed=l.cad*(1-d/100)+(items?extra*l.cad/items:(lines.length?extra/lines.length:0)));
+  return{lines,shipCAD,items,d,discCAD,credCAD,total:items+shipCAD-discCAD-credCAD};
 }
-function openPurchase(){PF={date:today(),supplier:'',fx:S.fx?String(S.fx.rate):'1.40',lines:[newLine()],ship:'',shipCur:'USD',note:''};openSheet('New purchase',renderPF)}
+function openPurchase(){PA=null;PF={date:today(),supplier:'',fx:S.fx?String(S.fx.rate):'1.40',lines:[newLine()],ship:'',shipCur:'USD',note:'',disc:'',credits:[]};openSheet('New purchase',renderPF)}
+/* discount + credits fields, shared by the purchase form (PF) and the edit sheet (PA) */
+const adjPct=o=>Math.min(100,Math.max(0,num(o.disc)));
+const adjCred=(o,fx)=>sum(o.credits||[],c=>num(c.amt)*(c.cur==='USD'?num(fx):1));
+const adjObj=()=>PA||PF;
+function adjFields(o){return `<h2>Discount & credits</h2><div class="lineform">
+  <label class="field"><span>Discount on the items (%)</span><input id="adj-disc" data-adj="disc" inputmode="decimal" value="${esc(o.disc)}" placeholder="0"></label>
+  <div class="note">Taken off the items total, not shipping.</div>
+  ${(o.credits||[]).map((c,i)=>`<div class="credit-row"><div class="opts" style="align-items:end">
+    <label class="field" style="flex:1"><span>Credit amount</span><input id="adj-amt-${i}" data-adjc="amt" data-i="${i}" inputmode="decimal" value="${esc(c.amt)}" placeholder="0.00"></label>
+    <div class="seg" role="group" aria-label="Credit currency">${['USD','CAD'].map(v=>`<button data-act="adj-ccur" data-i="${i}" data-v="${v}" aria-pressed="${c.cur===v}">${v}</button>`).join('')}</div>
+    <button class="x" data-act="adj-crm" data-i="${i}" aria-label="Remove credit">×</button></div>
+    <label class="field"><span>What’s the credit for?</span><input id="adj-note-${i}" data-adjc="note" data-i="${i}" value="${esc(c.note)}" placeholder="e.g. Refund for a damaged vial"></label></div>`).join('')}
+  <button class="btn" data-act="adj-cadd">+ Add a credit</button>
+  <div class="note">Discounts and credits lower what each vial cost you. They’re spread across the items by value, like shipping.</div></div>`}
+function adjLines(c){return `${c.d?`<div class="line"><span>Discount ${pct(c.d)}</span><b class="money credit">−${cad(c.discCAD)}</b></div>`:''}${r2(c.credCAD)?`<div class="line"><span>Credits</span><b class="money credit">−${cad(c.credCAD)}</b></div>`:''}`}
+function adjSaveData(o,fx){
+  const credits=(o.credits||[]).filter(c=>num(c.amt)>0).map(c=>({amount:r2(num(c.amt)),currency:c.cur,cad:r2(num(c.amt)*(c.cur==='USD'?num(fx):1)),note:String(c.note||'').trim()}));
+  return{d:adjPct(o),credits};
+}
+/* edit discount / credits on a saved purchase */
+let PA=null;
+function openPurchAdj(id){const p=S.purchases.find(x=>x.id===id);if(!p)return;PF=null;
+  PA={id,disc:pDiscPct(p)?String(pDiscPct(p)):'',credits:pCredits(p).map(c=>({amt:String(c.amount??c.cad),cur:c.currency||'CAD',note:c.note||''})),fx:num(p.fxRate)||num(S.fx?.rate)||1.4};
+  if(!PA.credits.length&&!PA.disc)PA.credits=[];
+  openSheet('Discount & credits',renderPA)}
+function calcPA(){const p=S.purchases.find(x=>x.id===PA.id);const items=pItems(p),ship=num(p.shippingCAD),d=adjPct(PA),discCAD=items*d/100,credCAD=adjCred(PA,PA.fx);return{p,items,ship,d,discCAD,credCAD,total:items+ship-discCAD-credCAD}}
+function paTotals(c){return `<div class="line"><span>Items</span><b class="money">${cad(c.items)}</b></div><div class="line"><span>Shipping</span><b class="money">${cad(c.ship)}</b></div>${adjLines(c)}
+  <div class="line grand"><span>Order total (CAD)</span><span class="money">${cad(c.total)}</span></div>${(PA.credits||[]).some(x=>x.cur==='USD')?`<div class="note">USD credits use this order’s rate, ${num(PA.fx).toFixed(4)}</div>`:''}`}
+function renderPA(){const c=calcPA();if(!c.p){closeSheet();return}
+  body().innerHTML=`<div class="note">${esc(fmtDate(c.p.date))}${c.p.supplier?' · '+esc(c.p.supplier):''} · ${plural((c.p.items||[]).length,'item')}</div>
+  ${adjFields(PA)}<div class="totals" id="pa-totals">${paTotals(c)}</div>
+  <button class="btn primary block" data-act="pa-save">Save</button>`}
+function updatePA(){const el=$('#pa-totals');if(el)el.innerHTML=paTotals(calcPA())}
+function savePA(){const p=S.purchases.find(x=>x.id===PA.id);if(!p)return closeSheet();
+  if(num(PA.disc)>100||num(PA.disc)<0)return toast('Discount must be between 0 and 100%');
+  const a=adjSaveData(PA,PA.fx);
+  if(a.d)p.discountPct=a.d;else delete p.discountPct;
+  if(a.credits.length)p.credits=a.credits;else delete p.credits;
+  commit();closeSheet();toast('Purchase updated');}
 function renderPF(){
   const c=calcPF(),usesUSD=PF.lines.some(l=>l.cur==='USD')||PF.shipCur==='USD';
   body().innerHTML=`
@@ -459,16 +577,17 @@ function renderPF(){
     <label class="field" style="flex:1"><span>Shipping cost</span><input id="pf-ship" data-pf="ship" inputmode="decimal" value="${esc(PF.ship)}" placeholder="0.00"></label>
     <div class="seg" role="group" aria-label="Shipping currency">${['USD','CAD'].map(v=>`<button data-act="pf-shipcur" data-v="${v}" aria-pressed="${PF.shipCur===v}">${v}</button>`).join('')}</div></div>
     <div class="note">Shipping is spread across the items by value, so each vial’s cost includes its share.</div></div>
+  ${adjFields(PF)}
   <label class="field"><span>Note (optional)</span><input id="pf-note" data-pf="note" value="${esc(PF.note)}"></label>
   <div class="totals" id="pf-totals">${pfTotals(c,usesUSD)}</div>
   <button class="btn primary block" data-act="pf-save">Save purchase</button>`;
 }
 function calcText(cl,p){return `<span>${cl.units?plural(cl.units,unitWord(p)):'—'}${cl.units&&cl.landed?` · ${cad(cl.landed/cl.units)}/${unitWord(p)} landed`:''}</span><b>${cad(cl.cad)}</b>`}
 function pfTotals(c,usesUSD){return `<div class="line"><span>Items</span><b class="money">${cad(c.items)}</b></div>
-  <div class="line"><span>Shipping</span><b class="money">${cad(c.shipCAD)}</b></div>
+  <div class="line"><span>Shipping</span><b class="money">${cad(c.shipCAD)}</b></div>${adjLines(c)}
   <div class="line grand"><span>Total (CAD)</span><span class="money">${cad(c.total)}</span></div>${usesUSD?`<div class="note">USD converted at ${num(PF.fx).toFixed(4)}</div>`:''}`}
 function updatePF(){const c=calcPF();c.lines.forEach((cl,i)=>{const el=document.querySelector(`[data-calc="${i}"]`);if(el)el.innerHTML=calcText(cl,prod(cl.pid))});$('#pf-totals').innerHTML=pfTotals(c,PF.lines.some(l=>l.cur==='USD')||PF.shipCur==='USD')}
-function buildPurchase({date,supplier,note,fx,lines,ship,shipCur,look}){
+function buildPurchase({date,supplier,note,fx,lines,ship,shipCur,look,adj}){
   // lines: [{pid,mode,cur,qty,cost,units?,lineCAD?,landedCAD?}]
   const L=lines.map(l=>{const q=num(l.qty),c=num(l.cost);const units=l.units!=null&&l.units!==''?num(l.units):Math.round(q*(l.mode==='kit'?KIT:1)*1000)/1000;
     const lineCAD=l.lineCAD!=null&&l.lineCAD!==''?num(l.lineCAD):q*c*(l.cur==='USD'?num(fx):1);return{...l,q,c,units,lineCAD}});
@@ -477,14 +596,15 @@ function buildPurchase({date,supplier,note,fx,lines,ship,shipCur,look}){
   return{date:date||today(),supplier:supplier||'',note:note||'',fxRate:num(fx),
     items:L.map(l=>{const p=(look&&look(l.pid))||prod(l.pid);const landed=l.landedCAD!=null&&l.landedCAD!==''?num(l.landedCAD):l.lineCAD+(items?shipCAD*l.lineCAD/items:(L.length?shipCAD/L.length:0));
       return{productId:l.pid,name:label(p),category:p?.category||'peptide',mode:l.mode,currency:l.cur,qty:l.q,unitCost:r2(l.c),units:l.units,lineCAD:r2(l.lineCAD),landedCAD:r2(landed)}}),
-    shipping:r2(num(ship.amt)),shippingCurrency:shipCur,shippingCAD:r2(shipCAD),itemsCAD:r2(items),totalCAD:r2(items+shipCAD),createdAt:Date.now()};
+    shipping:r2(num(ship.amt)),shippingCurrency:shipCur,shippingCAD:r2(shipCAD),itemsCAD:r2(items),totalCAD:r2(items+shipCAD),...(adj&&adj.d?{discountPct:adj.d}:{}),...(adj&&adj.credits&&adj.credits.length?{credits:adj.credits}:{}),createdAt:Date.now()};
 }
 function savePF(){
   const c=calcPF(),lines=c.lines.filter(l=>l.pid&&num(l.qty)>0);
   if(!lines.length&&!c.shipCAD)return toast('Add at least one item');
   if(lines.some(l=>l.cost===''))return toast('Enter a cost for each item');
-  if((lines.some(l=>l.cur==='USD')||(PF.shipCur==='USD'&&c.shipCAD))&&!(num(PF.fx)>0))return toast('Enter the exchange rate');
-  const doc=buildPurchase({date:PF.date,supplier:PF.supplier.trim(),note:PF.note.trim(),fx:PF.fx,lines,ship:{amt:PF.ship},shipCur:PF.shipCur});
+  if((lines.some(l=>l.cur==='USD')||(PF.shipCur==='USD'&&c.shipCAD)||PF.credits.some(x=>x.cur==='USD'&&num(x.amt)>0))&&!(num(PF.fx)>0))return toast('Enter the exchange rate');
+  if(num(PF.disc)>100||num(PF.disc)<0)return toast('Discount must be between 0 and 100%');
+  const doc=buildPurchase({date:PF.date,supplier:PF.supplier.trim(),note:PF.note.trim(),fx:PF.fx,lines,ship:{amt:PF.ship},shipCur:PF.shipCur,adj:adjSaveData(PF,PF.fx)});
   S.purchases.push({id:uid(),...doc});commit();toast('Purchase saved');closeSheet();
 }
 
@@ -798,7 +918,7 @@ function workbook(){
   const purchRows=[];
   [...S.purchases].sort((a,b)=>String(a.date).localeCompare(String(b.date))).forEach(p=>{const items=p.items?.length?p.items:[{}];items.forEach((i,ix)=>{const first=ix===0;
     purchRows.push([p.id,p.date,first?p.supplier||'':'',i.productId||'',lineName(i),CAT_LABEL[prod(i.productId)?.category||i.category]||'',i.mode==='kit'?'Kit':(i.mode?'Single':''),num(i.qty),num(i.units),num(i.unitCost),i.currency||'',num(p.fxRate),num(i.lineCAD),num(i.landedCAD),i.units?r2(num(i.landedCAD)/num(i.units)):'',
-      first?num(p.shipping):'',first?p.shippingCurrency||'':'',first?num(p.shippingCAD):'',first?num(p.totalCAD):'',first?p.note||'':''])})});
+      first?num(p.shipping):'',first?p.shippingCurrency||'':'',first?num(p.shippingCAD):'',first?num(p.totalCAD):'',first?(pDiscPct(p)||''):'',first?(pDiscPct(p)?r2(pDisc(p)):''):'',first?(pCred(p)?r2(pCred(p)):''):'',first?pCredits(p).map(c=>`${num(c.amount)} ${c.currency||'CAD'} – ${c.note||''}`.trim()).join(' | '):'',first?r2(pNet(p)):'',first?p.note||'':''])})});
   const saleRows=[];
   [...S.sales].sort((a,b)=>String(a.date).localeCompare(String(b.date))).forEach(s=>(s.items||[]).forEach((i,ix)=>{const first=ix===0;
     saleRows.push([s.id,s.date,s.customer,STATUS_LABEL[ST(s)],ST(s)==='completed'?(isPaid(s)?'Yes':'No'):'',isPaid(s)?s.paidDate||s.date||'':'',i.productId,i.name,num(i.qty),num(i.unitPrice),r2(num(i.qty)*num(i.unitPrice)),first?num(s.discountPct):'',first?num(s.discount):'',first?num(s.total):'',first?s.note||'':''])}));
@@ -814,7 +934,7 @@ function workbook(){
       ['Owed to you',r2(F.owed),'Finished sales not yet paid'],['Open orders',r2(F.openValue),'Not counted anywhere above'],['Stock at cost',r2(F.stockValue),'Units on hand × average cost'],
       [],['Month','','Paid sales / cost of goods / used or lost / NET / purchases'],
       ...F.months.map(m=>[fmtMonth(m.k),r2(m.n),`Paid ${cad(m.r)} · cost ${cad(m.c)} · used/lost ${cad(m.l)} · purchases ${cad(m.e)}`])]},
-    {name:'Purchases',cols:[{h:'Order ID',w:16},{h:'Date',w:12,t:'date'},{h:'Supplier',w:16},{h:'Item ID',w:20},{h:'Item',w:28},{h:'Type',w:16},{h:'Kit or single',w:12},{h:'Qty',w:8,t:'num'},{h:'Units',w:8,t:'num'},{h:'Unit cost',w:11,t:'money'},{h:'Currency',w:9},{h:'Exchange rate',w:12,t:'rate'},{h:'Line cost CAD',w:13,t:'money'},{h:'Landed cost CAD',w:14,t:'money'},{h:'Landed per unit CAD',w:16,t:'money'},{h:'Shipping',w:10,t:'money'},{h:'Shipping currency',w:14},{h:'Shipping CAD',w:12,t:'money'},{h:'Order total CAD',w:14,t:'money'},{h:'Note',w:30}],rows:purchRows},
+    {name:'Purchases',cols:[{h:'Order ID',w:16},{h:'Date',w:12,t:'date'},{h:'Supplier',w:16},{h:'Item ID',w:20},{h:'Item',w:28},{h:'Type',w:16},{h:'Kit or single',w:12},{h:'Qty',w:8,t:'num'},{h:'Units',w:8,t:'num'},{h:'Unit cost',w:11,t:'money'},{h:'Currency',w:9},{h:'Exchange rate',w:12,t:'rate'},{h:'Line cost CAD',w:13,t:'money'},{h:'Landed cost CAD',w:14,t:'money'},{h:'Landed per unit CAD',w:16,t:'money'},{h:'Shipping',w:10,t:'money'},{h:'Shipping currency',w:14},{h:'Shipping CAD',w:12,t:'money'},{h:'Items + shipping CAD',w:16,t:'money'},{h:'Discount %',w:10,t:'num'},{h:'Discount CAD',w:12,t:'money'},{h:'Credits CAD',w:12,t:'money'},{h:'Credit details',w:36},{h:'Order total CAD',w:14,t:'money'},{h:'Note',w:30}],rows:purchRows},
     {name:'Sales',cols:[{h:'Order ID',w:16},{h:'Date',w:12,t:'date'},{h:'Customer',w:20},{h:'Status',w:11},{h:'Paid',w:7},{h:'Paid date',w:12,t:'date'},{h:'Item ID',w:20},{h:'Item',w:28},{h:'Qty',w:7,t:'num'},{h:'Price each CAD',w:13,t:'money'},{h:'Line subtotal CAD',w:15,t:'money'},{h:'Discount %',w:10,t:'num'},{h:'Discount CAD',w:12,t:'money'},{h:'Order total CAD',w:14,t:'money'},{h:'Note',w:30}],rows:saleRows},
     {name:'Customers',cols:[{h:'Customer',w:24},{h:'Finished sales',w:14,t:'int'},{h:'Paid CAD',w:14,t:'money'},{h:'Owed CAD',w:14,t:'money'},{h:'Open orders',w:12,t:'int'},{h:'Last sale',w:12,t:'date'}],
       rows:cs.map(c=>[c.name,c.sales.filter(s=>ST(s)==='completed').length,r2(c.paid),r2(c.owed),c.sales.filter(s=>ST(s)==='open').length,c.last])},
@@ -871,7 +991,9 @@ function parseWorkbook(sheets){
         units:isNum(pick(o,'Units'))?num(pick(o,'Units')):null,lineCAD:isNum(pick(o,'Line cost CAD'))?num(pick(o,'Line cost CAD')):null,landedCAD:isNum(pick(o,'Landed cost CAD'))?num(pick(o,'Landed cost CAD')):null})});
     if(bad)return prob('Purchases',f._row,`Order ${k.startsWith('row')?'':k+' '}skipped because of the problem(s) above`);
     const shipCur=String(pick(f,'Shipping currency')||'USD').toUpperCase().includes('CAD')?'CAD':'USD';
-    const doc=buildPurchase({look:id=>known.get(id),date,supplier:String(pick(f,'Supplier')),note:String(pick(f,'Note')),fx,lines,ship:{amt:pick(f,'Shipping'),cad:isNum(pick(f,'Shipping CAD'))?num(pick(f,'Shipping CAD')):null},shipCur});
+    const credits=String(pick(f,'Credit details')||'').split('|').map(x=>x.trim()).filter(Boolean).map(x=>{const m=x.match(/^([\d.,]+)\s*(USD|CAD)?\s*[–-]?\s*(.*)$/i);if(!m)return null;const amt=num(String(m[1]).replace(/,/g,'')),cu=(m[2]||'CAD').toUpperCase();return{amt,cur:cu,note:m[3]||''}}).filter(c=>c&&c.amt>0);
+    if(!credits.length&&isNum(pick(f,'Credits CAD'))&&num(pick(f,'Credits CAD'))>0)credits.push({amt:num(pick(f,'Credits CAD')),cur:'CAD',note:''});
+    const doc=buildPurchase({adj:adjSaveData({disc:pick(f,'Discount %'),credits},fx),look:id=>known.get(id),date,supplier:String(pick(f,'Supplier')),note:String(pick(f,'Note')),fx,lines,ship:{amt:pick(f,'Shipping'),cad:isNum(pick(f,'Shipping CAD'))?num(pick(f,'Shipping CAD')):null},shipCur});
     out.purchases.push({id:k.startsWith('row')?uid():k,...doc})});
   // sales
   const sg=new Map();
@@ -959,6 +1081,13 @@ document.addEventListener('click',e=>{
     case 'pf-set':PF.lines[i][b.dataset.k]=b.dataset.v;renderPF();break;
     case 'pf-shipcur':PF.shipCur=b.dataset.v;renderPF();break;
     case 'pf-save':savePF();break;
+    case 'pa-open':openPurchAdj(b.dataset.id);break;
+    case 'pa-save':savePA();break;
+    case 'adj-cadd':{const o=adjObj();if(o){o.credits.push({amt:'',cur:o===PF?(PF.lines.some(l=>l.cur==='USD')?'USD':'CAD'):'USD',note:''});PA?renderPA():renderPF();const el=$('#adj-amt-'+(o.credits.length-1));el&&el.focus()}break}
+    case 'adj-crm':{const o=adjObj();if(o){o.credits.splice(i,1);PA?renderPA():renderPF()}break}
+    case 'adj-ccur':{const o=adjObj();if(o){o.credits[i].cur=b.dataset.v;PA?renderPA():renderPF()}break}
+    case 'rep-g':S.rep.g=b.dataset.v;S.rep.sel=null;try{localStorage.setItem('nova-rep-g',S.rep.g)}catch(_){}render();break;
+    case 'rep-pick':S.rep.sel=b.dataset.k;render();break;
     case 'ni-photo-x':NI.photo=null;rerenderNI();break;
     case 'ni-cancel':if(PF&&NI.line>=0){PF.lines[NI.line].pid='';NI=null;renderPF()}else closeSheet();break;
     case 'ni-save':{const line=NI.line;const id=saveNewItem();if(!id)return;if(PF&&line>=0){PF.lines[line]=newLine(id);NI=null;renderPF()}else{NI=null;closeSheet();openAdjust(id)}break}
@@ -987,6 +1116,8 @@ document.addEventListener('input',e=>{
   if(t.id==='invQ'){S.invQ=t.value;$('#inv-list').innerHTML=invList();return}
   if(t.id==='clear-confirm'){$('#clear-go').disabled=t.value.trim().toUpperCase()!=='DELETE';return}
   if(d.ni&&NI){NI[d.ni]=t.value;return}
+  if(d.adj&&adjObj()){adjObj()[d.adj]=t.value;PA?updatePA():updatePF();return}
+  if(d.adjc&&adjObj()){adjObj().credits[+d.i][d.adjc]=t.value;if(d.adjc==='amt')PA?updatePA():updatePF();return}
   if(PF&&d.pf){PF[d.pf]=t.value;if(['fx','ship'].includes(d.pf))updatePF();return}
   if(PF&&d.pfl&&d.pfl!=='pid'){PF.lines[+d.i][d.pfl]=t.value;updatePF();return}
   if(SF&&d.sf&&d.sf!=='pick'){SF[d.sf]=t.value;if(d.sf==='discount'){$('#sf-totals').innerHTML=sfTotals(sfCalc());document.querySelectorAll('[data-act="sf-disc"]').forEach(c=>c.setAttribute('aria-pressed',num(c.dataset.v)===num(t.value)))}return}
