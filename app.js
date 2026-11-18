@@ -527,7 +527,7 @@ function renderSF(){
   <label class="field"><span>Note (optional)</span><input id="sf-note" data-sf="note" value="${esc(SF.note)}"></label>
   <div class="totals" id="sf-totals">${sfTotals(c)}</div>
   ${(sh=>sh.length?`<div class="warnbox"><b>Can’t finish yet</b><div>Short ${esc(shortText(sh))}. Save it as an open order, then finish it once you log a purchase or adjust stock.</div></div>`:'')(shortages(SF.lines,SF.id))}
-  <div class="note">Finished sales stay <b>unpaid</b> until you tap Mark as paid.</div>
+  <div class="note">When you tap Finish sale, you’ll be asked whether it’s been paid.</div>
   <div class="grid2"><button class="btn block" data-act="sf-open">${SF.id?'Save changes':'Save as open order'}</button>
   <button class="btn primary block" data-act="sf-finish">Finish sale</button></div>
   ${SF.id?`<button class="btn block" data-act="doc" data-kind="order" data-id="${esc(SF.id)}">Order confirmation (JPEG)</button><div class="note">The confirmation uses the order as last saved. Save changes first if you’ve edited it.</div>
@@ -536,22 +536,32 @@ function renderSF(){
 function sfTotals(c){return `<div class="line"><span>Subtotal · ${plural(c.count,'item')}</span><b class="money">${cad(c.sub)}</b></div>
  ${c.d?`<div class="line"><span>Discount ${pct(c.d)}</span><b class="money">−${cad(c.disc)}</b></div>`:''}
  <div class="line grand"><span>Total (CAD)</span><span class="money">${cad(c.total)}</span></div>`}
-function saveSF(mode){
+function saveSF(mode,paidAns){
   if(!SF.customer.trim())return toast('Enter the customer’s name');
   const lines=SF.lines.filter(l=>num(l.qty)>0);
   if(!lines.length)return toast('Add at least one item');
   const finish=mode==='finish';
   if(finish){const sh=shortages(lines,SF.id);if(sh.length)return toast(`Can’t finish yet: short ${shortText(sh)}. Log a purchase or adjust stock first.`);
     const ko=knockOn(lines,SF.id);if(ko.length&&!SF.koOk){SF.koOk=true;const b=document.querySelector('[data-act="sf-finish"]');if(b){b.textContent='Tap again to finish';b.classList.add('armed')}
-      return toast(`Finishing this leaves ${ko.map(k=>`${k.cust}’s order short ${k.short} × ${label(prod(k.pid))}`).join('; ')}`)}}
+      return toast(`Finishing this leaves ${ko.map(k=>`${k.cust}’s order short ${k.short} × ${label(prod(k.pid))}`).join('; ')}`)}
+    if(paidAns===undefined)return askPaid();}
   const c=sfCalc();
   const prev=SF.id?S.sales.find(x=>x.id===SF.id):null;
   const doc={id:SF.id||uid(),customer:SF.customer.trim(),date:SF.date||today(),note:SF.note.trim(),
     items:lines.map(l=>({productId:l.pid,name:label(prod(l.pid)),qty:num(l.qty),unitPrice:r2(num(l.price))})),
     subtotal:r2(c.sub),discountPct:c.d,discount:r2(c.disc),total:r2(c.sub-c.disc),
-    status:finish?'completed':'open',paid:false,paidDate:null,completedDate:finish?today():null,createdAt:prev?.createdAt||Date.now()};
+    status:finish?'completed':'open',paid:finish&&paidAns===true,paidDate:finish&&paidAns===true?today():null,completedDate:finish?today():null,createdAt:prev?.createdAt||Date.now()};
   if(prev)Object.assign(prev,doc);else S.sales.push(doc);
   commit();afterSave(doc,finish);
+}
+
+function askPaid(){
+  const c=sfCalc();
+  body().innerHTML=`<div class="askpaid"><div class="ap-q">Has <b>${esc(SF.customer.trim())}</b> paid?</div>
+    <div class="ap-amt">${cad(c.sub-c.disc)}</div>
+    <button class="btn primary block" data-act="sf-paid-yes">Yes, it’s paid</button>
+    <button class="btn block" data-act="sf-paid-no">No, add to Unpaid</button>
+    <button class="btn ghost block" data-act="sf-paid-back">Back to the order</button></div>`;
 }
 
 /* ---------- product / adjust ---------- */
@@ -739,9 +749,9 @@ async function saveDoc(id,kind,btn){
 }
 function afterSave(doc,finish){
   const s=S.sales.find(x=>x.id===doc.id)||doc;
-  openSheet(finish?'Sale finished':'Order saved',()=>{body().innerHTML=`<div class="okbox"><b>${esc(s.customer)} · ${cad(s.total)}</b><div>${finish?'This sale is <b>unpaid</b> until you tap Mark as paid.':'The items are set aside as pending until pickup.'}</div>
+  openSheet(finish?'Sale finished':'Order saved',()=>{body().innerHTML=`<div class="okbox"><b>${esc(s.customer)} · ${cad(s.total)}</b><div>${finish?(isPaid(s)?'Finished and marked <b>paid</b>.':'Finished and added to <b>Unpaid</b>. Tap Mark as paid there once they pay.'):'The items are set aside as pending until pickup.'}</div>
     ${!finish&&shortages(saleLines(s),s.id).length?`<div class="warn">Waiting on stock: short ${esc(shortText(shortages(saleLines(s),s.id)))}</div>`:''}</div>
-    <button class="btn primary block" data-act="doc" data-kind="${finish?'receipt':'order'}" data-id="${esc(s.id)}">${finish?'Receipt (JPEG)':'Order confirmation (JPEG)'}</button>
+    <button class="btn primary block" data-act="doc" data-kind="${finish?'receipt':'order'}" data-id="${esc(s.id)}">${finish?'Download receipt (JPEG)':'Order confirmation (JPEG)'}</button>
     <button class="btn ghost block" data-act="close">Done</button>`});
 }
 
@@ -961,6 +971,9 @@ document.addEventListener('click',e=>{
     case 'sf-disc':SF.discount=b.dataset.v;renderSF();break;
     case 'sf-open':saveSF('open');break;
     case 'sf-finish':saveSF('finish');break;
+    case 'sf-paid-yes':saveSF('finish',true);break;
+    case 'sf-paid-no':saveSF('finish',false);break;
+    case 'sf-paid-back':renderSF();break;
     case 'sf-cancel':{if(!armed(b,'Tap again to cancel this order'))return;const s=find(SF.id);if(s){s.status='cancelled';s.cancelledDate=today();commit();toast('Order cancelled · items back in stock');closeSheet()}break}
     case 'af-dir':AF.dir=b.dataset.v;renderAF();break;
     case 'af-save':saveAF();break;

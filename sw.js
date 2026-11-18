@@ -1,6 +1,6 @@
 /* Nova Dashboard offline support: keeps the app files on the phone so it opens without signal.
    Your records are synced separately by Firebase; this file never touches them. */
-const CACHE = 'nova-dashboard-v4.2';
+const CACHE = 'nova-dashboard-v4.3';
 const SHELL = ['./', 'index.html', 'app.js', 'cloud.js', 'xlsx.js', 'photos.js', 'firebase-config.js', 'manifest.webmanifest',
   'img/icon-192.png', 'img/icon-512.png', 'img/icon-maskable-192.png', 'img/icon-maskable-512.png', 'img/favicon.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())); });
