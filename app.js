@@ -393,11 +393,11 @@ function cardTriOrder(p,t){
     <div class="detail"><div class="lines">
     ${t.lines.map(i=>`<div class="line"><div>${esc(lineName(i))}<small>${plural(lineUnits(i),unitWord(prod(i.productId)))} · ${cad(num(i.lineCAD)/(lineUnits(i)||1))} each</small><small class="pills">${recvPill(i)}</small></div><div class="money">${cad(i.lineCAD)}</div></div>`).join('')}
     <div class="line"><div>Shipping share<small>${pct(t.share*100)} of ${cad(p.shippingCAD)}</small></div><div class="money">${cad(t.ship)}</div></div>
-    ${t.hand.map(h=>`<div class="line"><div>Handed over ${esc(fmtDate(h.date))}<small>${plural(sum(Object.values(h.units||{}),v=>v),'vial')} · ${num(h.labelled)} labelled × ${cad(num(h.rate??LABEL_RATE))}</small></div><div class="money">${cad(num(h.labelled)*num(h.rate??LABEL_RATE))}</div></div>`).join('')}
+    ${t.hand.map((h,hi)=>`<div class="line"><div>Handed over ${esc(fmtDate(h.date))}<small>${plural(sum(Object.values(h.units||{}),v=>v),'vial')} · ${num(h.labelled)} labelled × ${cad(num(h.rate??LABEL_RATE))}</small><button class="btn sm" style="margin-top:6px" data-act="tri-doc" data-id="${esc(p.id)}" data-h="${hi}">Receipt for this hand-over</button></div><div class="money">${cad(num(h.labelled)*num(h.rate??LABEL_RATE))}</div></div>`).join('')}
     <div class="line"><div><b>Total ${t.paid?'paid':'owed'}</b>${t.paid?`<small>Paid ${esc(fmtDate(t.paidDate))}</small>`:''}</div><div class="money"><b>${cad(t.total)}</b></div></div></div>
     <div class="sale-actions">${canHand?`<button class="btn teal sm" data-act="th-open" data-id="${esc(p.id)}">Hand over to ${PARTNER}</button>`:''}
     ${t.paid?`<button class="btn ghost sm" data-act="tri-unpay" data-id="${esc(p.id)}">Mark unpaid</button>`:`<button class="btn teal sm" data-act="tri-pay" data-id="${esc(p.id)}">Mark paid</button>`}
-    <button class="btn sm" data-act="tri-doc" data-id="${esc(p.id)}">Order summary (JPEG)</button>
+    <button class="btn sm" data-act="tri-doc" data-id="${esc(p.id)}">Whole order summary (JPEG)</button>
     ${t.hand.length?`<button class="btn danger sm" data-act="th-undo" data-id="${esc(p.id)}">Undo last hand-over</button>`:''}</div>
     ${!arrived?`<div class="note">${t.units-t.recv} still to arrive. Mark them received on the purchase (Purchases tab) when they come in.</div>`:''}</div></details>`;
 }
@@ -423,12 +423,13 @@ function openHand(id){const p=S.purchases.find(x=>x.id===id);if(!p)return;const 
   TH={id,date:today(),units:Object.fromEntries(w.map(x=>[x.pid,String(x.wait)])),labelled:'',rate:String(lastRate()),step:'form'};openSheet(`Hand over to ${PARTNER}`,renderTH)}
 function thCalc(){const p=S.purchases.find(x=>x.id===TH.id),t=triInfo(p);const units=sum(Object.values(TH.units),v=>Math.round(num(v)));const fee=Math.round(num(TH.labelled))*num(TH.rate);return{p,t,units,fee,total:t.total+fee}}
 function renderTH(){const c=thCalc();if(!c.p||!c.t)return closeSheet();const w=triWaitingFor(c.p);
-  if(TH.step==='paid'){const t=triInfo(c.p);body().innerHTML=`<div class="askpaid"><div class="ap-q">Handed over. Has <b>${PARTNER}</b> paid for this order?</div>
-    <div class="ap-amt">${cad(t.total)}</div>
+  if(TH.step==='paid'){const t=triInfo(c.p),m=triDocModel(c.p,t.hand.length-1);body().innerHTML=`<div class="askpaid"><div class="ap-q">Handed over. Has <b>${PARTNER}</b> paid for this order?</div>
+    <div class="ap-amt">${cad(t.total)}</div>${t.hand.length>1||m.units<t.units?`<div class="note" style="margin:-10px 0 14px">This hand-over: ${cad(m.total)} · whole order: ${cad(t.total)}</div>`:''}
     <button class="btn primary block" data-act="th-paid-yes">Yes, he’s paid</button>
     <button class="btn block" data-act="th-paid-no">Not yet</button></div>`;return}
-  if(TH.step==='done'){const t=triInfo(c.p);body().innerHTML=`<div class="okbox"><b>${PARTNER} · ${cad(t.total)}</b><div>${t.paid?'Handed over and marked <b>paid</b>.':`Handed over. It shows in <b>${PARTNER} owes you</b> until you mark it paid.`}</div></div>
-    <button class="btn primary block" data-act="tri-doc" data-id="${esc(c.p.id)}">Order summary for ${PARTNER} (JPEG)</button>
+  if(TH.step==='done'){const t=triInfo(c.p),hi=t.hand.length-1,m=triDocModel(c.p,hi);body().innerHTML=`<div class="okbox"><b>${PARTNER} · ${cad(m.total)} this hand-over</b><div>${plural(m.units,'vial')} handed over. ${t.paid?'The order is marked <b>paid</b>.':`It shows in <b>${PARTNER} owes you</b> until you mark it paid.`}</div></div>
+    <button class="btn primary block" data-act="tri-doc" data-id="${esc(c.p.id)}" data-h="${hi}">Receipt for this hand-over (JPEG)</button>
+    <button class="btn block" data-act="tri-doc" data-id="${esc(c.p.id)}">Whole order summary (JPEG)</button>
     <button class="btn ghost block" data-act="close">Done</button>`;return}
   body().innerHTML=`<div class="note">${esc(fmtDate(c.p.date))}${c.p.supplier?' · '+esc(c.p.supplier):''} · His items at cost</div>
   <h2>What you’re handing over</h2>
@@ -1193,12 +1194,28 @@ async function makeDoc(s,kind){
   g2.fillStyle='#fff';g2.fillRect(0,0,W,H2);g2.drawImage(c,0,0,W,Math.min(H,H2-200),0,0,W,Math.min(H,H2-200));
   return footer(g2,W,H2,P,order,{NAVY,TEAL,MUTED,LINE,MF,BF});
 }
-/* Order summary for Tristan: his items at the cost paid, his share of shipping and the labelling */
-async function makeTriDoc(p){
-  const t=triInfo(p);if(!t)throw 0;
+/* What one JPEG for Tristan covers. With a hand-over index: only the vials handed over that time, their share of
+   shipping and that hand-over's labelling. Without one: his whole order. Read-only; nothing is saved. */
+function triDocModel(p,hi){
+  const t=triInfo(p);if(!t)return null;
+  const rate0=t.hand.length?num(t.hand[t.hand.length-1].rate??LABEL_RATE):LABEL_RATE;
+  if(hi==null||!t.hand[hi])return{t,hand:false,title:'ORDER SUMMARY',date:t.hand.length?t.hand[t.hand.length-1].date:p.date,
+    rows:t.lines.map(it=>({pid:it.productId,name:null,it,qty:lineUnits(it),each:num(it.lineCAD)/(lineUnits(it)||1),total:num(it.lineCAD),sub:it.mode==='kit'?`${num(it.qty)} kit${num(it.qty)==1?'':'s'}`:'',warn:recvU(it)<lineUnits(it)?`${lineUnits(it)-recvU(it)} still to arrive`:''})),
+    units:t.units,items:t.items,ship:t.ship,shipLabel:`Shipping · ${pct(t.share*100)} of ${cad(p.shippingCAD)}`,labelled:t.labelled,rate:rate0,fee:t.labelFee,total:t.total,note:''};
+  const h=t.hand[hi],cost={},cnt={};
+  t.lines.forEach(i=>{cost[i.productId]=(cost[i.productId]||0)+num(i.lineCAD);cnt[i.productId]=(cnt[i.productId]||0)+lineUnits(i)});
+  const rows=Object.entries(h.units||{}).filter(([,q])=>num(q)>0).map(([pid,q])=>{const each=cnt[pid]?cost[pid]/cnt[pid]:0;return{pid,it:t.lines.find(i=>i.productId===pid),qty:num(q),each,total:each*num(q),sub:'',warn:''}});
+  const items=sum(rows,r=>r.total),ship=t.items?t.ship*items/t.items:0,labelled=num(h.labelled),rate=num(h.rate??LABEL_RATE),fee=labelled*rate;
+  const upTo=sum(t.hand.slice(0,hi+1),x=>sum(Object.values(x.units||{}),v=>num(v)));
+  return{t,hand:true,title:'HAND-OVER RECEIPT',date:h.date||p.date,rows,units:sum(rows,r=>r.qty),items,ship,shipLabel:'Shipping share for these vials',labelled,rate,fee,total:items+ship+fee,
+    note:`Part of order #${docNo(p.id)} · ${upTo} of ${t.units} vials handed over so far`};
+}
+/* Order summary / hand-over receipt for Tristan: his items at the cost paid, his share of shipping and the labelling */
+async function makeTriDoc(p,hi){
+  const m=triDocModel(p,hi);if(!m)throw 0;const t=m.t;
   try{await Promise.all(['800 48px Montserrat','700 24px Montserrat','600 24px Montserrat','400 26px "Plus Jakarta Sans"','600 26px "Plus Jakarta Sans"','700 30px "Plus Jakarta Sans"'].map(f=>document.fonts.load(f)))}catch(e){}
-  const items=t.lines,W=1080,P=64,ROW=128;
-  const H=360+120+56+items.length*ROW+640+60;
+  const items=m.rows,W=1080,P=64,ROW=128;
+  const H=360+120+56+items.length*ROW+700+60;
   const c=document.createElement('canvas');c.width=W;c.height=H;const g=c.getContext('2d');
   const NAVY='#1b2a6b',TEAL='#0f9fb0',INK='#12204a',MUTED='#5d6b86',LINE='#d9e4ec',SOFT='#eef5f9',GOOD='#1a8a5a',BAD='#c23a3a',WARN='#b06d00';
   const MF='Montserrat, Arial, sans-serif',BF='"Plus Jakarta Sans", Arial, sans-serif',font=(w,px,f=BF)=>g.font=`${w} ${px}px ${f}`;
@@ -1210,8 +1227,8 @@ async function makeTriDoc(p){
   font(800,46,MF);g.fillStyle=NAVY;g.fillText('NOVA',lx,y+64);const nw=g.measureText('NOVA ').width;g.fillStyle=TEAL;g.fillText('PEPTIDE',lx+nw,y+64);
   font(600,20,MF);g.fillStyle=MUTED;spaced(g,'RESEARCH',lx+2,y+100,10);
   font(500,22);g.fillStyle=MUTED;g.fillText(EMAIL,lx,y+140);
-  const hd=t.hand.length?t.hand[t.hand.length-1].date:p.date;
-  g.textAlign='right';font(800,34,MF);g.fillStyle=INK;g.fillText('ORDER SUMMARY',W-P,y+40);
+  const hd=m.date;
+  g.textAlign='right';font(800,34,MF);g.fillStyle=INK;g.fillText(m.title,W-P,y+40);
   font(600,22);g.fillStyle=MUTED;g.fillText('Order #'+docNo(p.id),W-P,y+78);g.fillText(fmtDate(hd),W-P,y+110);
   g.textAlign='left';
   y=244;g.fillStyle=NAVY;g.fillRect(P,y,W-2*P,4);g.fillStyle=TEAL;g.fillRect(P,y+4,Math.round((W-2*P)*0.32),4);
@@ -1223,35 +1240,37 @@ async function makeTriDoc(p){
   font(700,18,MF);g.fillStyle=MUTED;const cQ=640,cP=820,cT=W-P-20;
   spaced(g,'ITEM',P+20,y+36,2);g.textAlign='center';g.fillText('QTY',cQ,y+36);g.textAlign='right';g.fillText('COST EACH',cP,y+36);g.fillText('TOTAL',cT,y+36);g.textAlign='left';
   y+=56;
-  for(const it of items){const pr=prod(it.productId);const ph=await loadImg(photoOf(pr));const px=P+14,py=y+16,ps=96,u=lineUnits(it)||1;
+  for(const r of items){const it=r.it||{productId:r.pid};const pr=prod(r.pid);const ph=await loadImg(photoOf(pr));const px=P+14,py=y+16,ps=96;
     g.save();rrect(g,px,py,ps,ps,14);g.clip();g.fillStyle='#fff';g.fillRect(px,py,ps,ps);
     if(ph){const sd=Math.min(ph.width,ph.height);g.drawImage(ph,(ph.width-sd)/2,(ph.height-sd)/2,sd,sd,px,py,ps,ps)}else{g.fillStyle=SOFT;g.fillRect(px,py,ps,ps);g.fillStyle=CAPS[pr?.cap]||TEAL;g.beginPath();g.arc(px+ps/2,py+ps/2,22,0,7);g.fill()}
     g.restore();g.strokeStyle=LINE;g.lineWidth=2;rrect(g,px,py,ps,ps,14);g.stroke();
     const tx=px+ps+22;font(700,28);g.fillStyle=INK;g.fillText(fitText(g,pr?pr.name:lineName(it),cQ-60-tx),tx,y+56);
-    font(500,22);g.fillStyle=MUTED;g.fillText(fitText(g,(pr?.strength?pr.strength+' · ':'')+(it.mode==='kit'?`${num(it.qty)} kit${num(it.qty)==1?'':'s'}`:''),cQ-60-tx),tx,y+90);
-    if(recvU(it)<lineUnits(it)){font(700,20);g.fillStyle=WARN;g.fillText(fitText(g,`${lineUnits(it)-recvU(it)} still to arrive`,cQ-40-tx),tx,y+118)}
-    font(600,28);g.fillStyle=INK;g.textAlign='center';g.fillText(String(lineUnits(it)),cQ,y+66);g.textAlign='right';
-    font(500,26);g.fillStyle=MUTED;g.fillText(cad(num(it.lineCAD)/u),cP,y+66);font(700,28);g.fillStyle=INK;g.fillText(cad(it.lineCAD),cT,y+66);g.textAlign='left';
+    font(500,22);g.fillStyle=MUTED;g.fillText(fitText(g,[pr?.strength,r.sub].filter(Boolean).join(' · '),cQ-60-tx),tx,y+90);
+    if(r.warn){font(700,20);g.fillStyle=WARN;g.fillText(fitText(g,r.warn,cQ-40-tx),tx,y+118)}
+    font(600,28);g.fillStyle=INK;g.textAlign='center';g.fillText(String(r.qty),cQ,y+66);g.textAlign='right';
+    font(500,26);g.fillStyle=MUTED;g.fillText(cad(r.each),cP,y+66);font(700,28);g.fillStyle=INK;g.fillText(cad(r.total),cT,y+66);g.textAlign='left';
     y+=ROW;g.fillStyle=LINE;g.fillRect(P,y-2,W-2*P,2);
   }
-  y+=36;font(600,24);g.fillStyle=MUTED;g.fillText(plural(t.units,'vial'),P,y+8);
-  font(500,20);g.fillStyle=MUTED;const why=['Products at the price we paid.','Shipping split by your share','of the order.'];why.forEach((s,i)=>g.fillText(s,P,y+48+i*28));
+  y+=36;font(600,24);g.fillStyle=MUTED;g.fillText(plural(m.units,'vial')+(m.hand?' handed over':''),P,y+8);
+  font(500,20);g.fillStyle=MUTED;const why=m.hand?['Products at the price we paid.','Shipping split by the value','of these vials.']:['Products at the price we paid.','Shipping split by your share','of the order.'];why.forEach((s,i)=>g.fillText(s,P,y+48+i*28));
   const lx2=500,line=(l,v,opt={})=>{font(opt.vw||600,opt.px||26);const vw=g.measureText(v).width,room=W-P-20-vw-18-lx2;
     let px=opt.px||26;font(opt.w||500,px);while(g.measureText(l).width>room&&px>16){px--;font(opt.w||500,px)}
     g.fillStyle=opt.c||MUTED;g.fillText(l,lx2,y);g.textAlign='right';font(opt.vw||600,opt.px||26);g.fillStyle=opt.vc||INK;g.fillText(v,W-P-20,y);g.textAlign='left';y+=opt.gap||46};
-  line('Products at cost',cad(t.items));
-  line(`Shipping · ${pct(t.share*100)} of ${cad(p.shippingCAD)}`,cad(t.ship));
-  line(`Labelling · ${t.labelled} vial${t.labelled==1?'':'s'} × ${cad(t.hand.length?num(t.hand[t.hand.length-1].rate??LABEL_RATE):LABEL_RATE)}`,cad(t.labelFee));
+  line('Products at cost',cad(m.items));
+  line(m.shipLabel,cad(m.ship));
+  if(!(m.hand&&!m.labelled))line(`Labelling · ${m.labelled} vial${m.labelled==1?'':'s'} × ${cad(m.rate)}`,cad(m.fee));
   y+=6;g.fillStyle=INK;g.fillRect(lx2,y-26,W-P-20-lx2,3);y+=22;
-  line('Total (CAD)',cad(t.total),{w:800,vw:800,px:34,c:INK,gap:52});
-  if(!t.paid)line('Balance due',cad(t.total),{c:BAD,vc:BAD,vw:800});
+  line('Total (CAD)',cad(m.total),{w:800,vw:800,px:34,c:INK,gap:52});
+  if(!t.paid)line('Balance due',cad(m.total),{c:BAD,vc:BAD,vw:800});
   font(500,20);g.fillStyle=MUTED;g.fillText('All amounts in Canadian dollars (CAD)',lx2,y);y+=30;
+  if(m.note){font(500,20);g.fillStyle=MUTED;g.fillText(fitText(g,m.note,W-2*P),P,y+10);y+=40}
   const H2=Math.max(y+40,900)+200,c2=document.createElement('canvas');c2.width=W;c2.height=H2;const g2=c2.getContext('2d');
   g2.fillStyle='#fff';g2.fillRect(0,0,W,H2);g2.drawImage(c,0,0,W,Math.min(H,H2-200),0,0,W,Math.min(H,H2-200));
   return footer(g2,W,H2,P,'tri',{NAVY,TEAL,MUTED,LINE,MF,BF});
 }
-async function saveTriDoc(id,btn){const p=S.purchases.find(x=>x.id===id);if(!p)return;if(btn)btn.disabled=true;
-  try{const blob=await makeTriDoc(p);showDoc(blob,`Nova-order-summary-${slug(PARTNER)}-${p.date||today()}.jpg`,'tri')}catch(e){toast('Couldn’t make the image — try again')}finally{if(btn)btn.disabled=false}}
+async function saveTriDoc(id,btn,hi){const p=S.purchases.find(x=>x.id===id);if(!p)return;if(btn)btn.disabled=true;
+  const h=hi!=null&&p.tri&&p.tri.handed?p.tri.handed[hi]:null;
+  try{const blob=await makeTriDoc(p,h?hi:null);showDoc(blob,h?`Nova-handover-${slug(PARTNER)}-${h.date||today()}.jpg`:`Nova-order-summary-${slug(PARTNER)}-${p.date||today()}.jpg`,'tri')}catch(e){toast('Couldn’t make the image — try again')}finally{if(btn)btn.disabled=false}}
 function footer(g,W,H,P,order,{NAVY,TEAL,MUTED,LINE,MF,BF}){
   const font=(w,px,f=BF)=>g.font=`${w} ${px}px ${f}`;
   let y=H-170;g.fillStyle=LINE;g.fillRect(P,y,W-2*P,2);
@@ -1523,7 +1542,7 @@ document.addEventListener('click',e=>{
     case 'th-undo':{if(!armed(b,'Tap again to undo the hand-over'))return;const p=S.purchases.find(x=>x.id===b.dataset.id);if(p&&p.tri&&(p.tri.handed||[]).length){p.tri.handed=p.tri.handed.slice(0,-1);commit();toast('Last hand-over undone')}break}
     case 'tri-pay':setTriPaid(b.dataset.id,true);toast(`Marked paid · ${cad(triInfo(S.purchases.find(x=>x.id===b.dataset.id)).total)}`);break;
     case 'tri-unpay':{if(!armed(b,'Tap again'))return;setTriPaid(b.dataset.id,false);toast('Marked unpaid');break}
-    case 'tri-doc':saveTriDoc(b.dataset.id,b);break;
+    case 'tri-doc':saveTriDoc(b.dataset.id,b,b.dataset.h!=null&&b.dataset.h!==''?+b.dataset.h:null);break;
     case 'loan-new':if(!LOADED.has('loans'))return toast('Still loading — try again in a moment');openLoan(b.dataset.dir);break;
     case 'loan-edit':openLoan(null,b.dataset.id);break;
     case 'ln-set':LN[b.dataset.k]=b.dataset.v;renderLN();break;
