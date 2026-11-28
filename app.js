@@ -4,8 +4,9 @@
 const KIT=10;
 const APP_SCHEMA=3;
 const CAPS={red:'#c8202a',purple:'#7a3fc4',silver:'#a9b0b8',gold:'#d49a1c',teal:'#16968a',yellow:'#e6c619',blue:'#3a8fd6',green:'#2e9d3c',pink:'#d6458a',orange:'#e26a12',amber:'#c97b17'};
-const S={photos:{},products:[],purchases:[],sales:[],adjustments:[],fx:null,tab:'purchases',salesQ:'',invQ:'',invF:'all',rep:{g:(()=>{try{return localStorage.getItem('nova-rep-g')||'month'}catch(_){return 'month'}})(),sel:null},saveErr:false,cleared:false,schema:APP_SCHEMA};
-const TABS=['purchases','sales','unpaid','inventory','financials'];
+const S={photos:{},products:[],purchases:[],sales:[],adjustments:[],loans:[],counts:[],fx:null,tab:'purchases',salesQ:'',invQ:'',invF:'all',cntQ:'',rep:{g:(()=>{try{return localStorage.getItem('nova-rep-g')||'month'}catch(_){return 'month'}})(),sel:null},saveErr:false,cleared:false,schema:APP_SCHEMA};
+const TABS=['purchases','sales','unpaid','inventory','tristan','count','financials'];
+const PARTNER='Tristan',LABEL_RATE=1.25;
 
 /* ---------- helpers ---------- */
 const $=(s,r=document)=>r.querySelector(s);
@@ -40,6 +41,39 @@ const pCred=p=>sum(pCredits(p),c=>c.cad);
 const pNet=p=>num(p.totalCAD)-pDisc(p)-pCred(p);
 const lineLanded=(i,p)=>{const it=pItems(p);return num(i.landedCAD)-num(i.lineCAD)*pDiscPct(p)/100-(it?pCred(p)*num(i.lineCAD)/it:0)};
 const lineName=i=>(!i.name||i.name==='Unknown item')&&prod(i.productId)?label(prod(i.productId)):(i.name||'Unknown item');
+/* v4.5: received / paid per purchase line, and lines bought for Tristan.
+   Lines saved before v4.5 have none of these fields: they read as fully received, paid, and Conan's own. Nothing is written. */
+const isTri=i=>i&&i.for==='tristan';
+const lineUnits=i=>num(i.units);
+const recvU=i=>i.recvUnits===undefined||i.recvUnits===null?lineUnits(i):Math.min(lineUnits(i),Math.max(0,num(i.recvUnits)));
+const linePaid=i=>i.paid===undefined?true:!!i.paid;
+const lineDone=i=>recvU(i)>=lineUnits(i);
+const pTriLines=p=>(p.items||[]).filter(isTri);
+const pHasTri=p=>pTriLines(p).length>0;
+const pAllIn=p=>(p.items||[]).every(lineDone);
+/* Tristan's share of an order: his items at full price (no discount or credit) + shipping by his share of the items. */
+function triInfo(p){
+  const lines=pTriLines(p);if(!lines.length)return null;
+  const all=pItems(p),items=sum(lines,i=>i.lineCAD),share=all?items/all:0,ship=num(p.shippingCAD)*share;
+  const t=p.tri||{},hand=Array.isArray(t.handed)?t.handed:[];
+  const labelled=sum(hand,h=>h.labelled),labelFee=sum(hand,h=>num(h.labelled)*num(h.rate??LABEL_RATE));
+  const units=sum(lines,lineUnits),recv=sum(lines,recvU),handedUnits=sum(hand,h=>sum(Object.values(h.units||{}),v=>v));
+  return{lines,items,share,ship,labelled,labelFee,total:items+ship+labelFee,units,recv,handedUnits,hand,paid:!!t.paid,paidDate:t.paidDate||null,waiting:Math.max(0,recv-handedUnits)};
+}
+/* Tristan's received vials still on the shelf (not handed over yet), per product */
+function triWaitingBy(){const m={};S.purchases.forEach(p=>{if(!pHasTri(p))return;const got={},gave={};
+  pTriLines(p).forEach(i=>got[i.productId]=(got[i.productId]||0)+recvU(i));
+  ((p.tri&&p.tri.handed)||[]).forEach(h=>Object.entries(h.units||{}).forEach(([k,v])=>gave[k]=(gave[k]||0)+num(v)));
+  Object.keys(got).forEach(k=>{const w=got[k]-(gave[k]||0);if(w>0)m[k]=(m[k]||0)+w})});return m}
+const pTriCost=p=>{const t=triInfo(p);return t?t.items+t.ship:0};
+/* Conan's own cost of an order: everything, less Tristan's items and his shipping share. Discounts and credits stay with Conan. */
+const pNetC=p=>pNet(p)-pTriCost(p);
+const lineLandedC=(i,p)=>{if(!pHasTri(p))return lineLanded(i,p);const own=pItems(p)-sum(pTriLines(p),x=>x.lineCAD);return num(i.landedCAD)-(own?(pDisc(p)+pCred(p))*num(i.lineCAD)/own:0)};
+/* Lending between Conan and Tristan: dir 'out' = Tristan borrows from Conan, 'in' = Conan borrows from Tristan.
+   kind 'trade' = paid back with the same product, 'buy' = paid for at the price they agreed. */
+const loanRet=l=>sum(l.returns||[],r=>r.qty);
+const loanLeft=l=>l.kind==='buy'?0:Math.max(0,num(l.qty)-loanRet(l));
+const loanAmt=l=>num(l.qty)*num(l.price);
 const capColor=p=>CAPS[p?.cap]||p?.cap||'var(--teal)';
 const CAT_ORDER={peptide:0,bac:1,other:2};
 const CAT_LABEL={peptide:'Peptide',bac:'BAC water',other:'Non-peptide item'};
@@ -55,15 +89,20 @@ const itemsSummary=s=>(s.items||[]).map(i=>`${i.qty} × ${i.name}`).join(', ');
 /* ---------- stock & money ---------- */
 function stats(excludeSaleId){
   const m={};
-  const blank=()=>({bought:0,cost:0,sold:0,soldPaid:0,revPaid:0,adjIn:0,adjOut:0,personal:0,damaged:0,recount:0,pending:0});
+  const blank=()=>({bought:0,cost:0,sold:0,soldPaid:0,revPaid:0,adjIn:0,adjOut:0,personal:0,damaged:0,recount:0,pending:0,onOrder:0,orderCost:0,lentOut:0,borrowIn:0,triSold:0,triSoldPaid:0,triRev:0,triBought:0});
   const g=id=>m[id]||(m[id]=blank());
-  S.purchases.forEach(p=>(p.items||[]).forEach(it=>{const s=g(it.productId);s.bought+=num(it.units);s.cost+=lineLanded(it,p)}));
+  // Only received units count as stock. Tristan's lines are never Conan's stock.
+  S.purchases.forEach(p=>(p.items||[]).forEach(it=>{if(isTri(it))return;const s=g(it.productId),u=lineUnits(it),r=recvU(it),c=lineLandedC(it,p);
+    if(r>=u){s.bought+=u;s.cost+=c}else{s.bought+=r;s.cost+=u?c*r/u:0;s.onOrder+=u-r;s.orderCost+=u?c*(u-r)/u:0}}));
+  (S.loans||[]).forEach(l=>{const s=g(l.productId),q=num(l.qty);
+    if(l.dir==='out'){if(l.kind==='buy'){s.sold+=q;s.triSold+=q;if(l.paid){s.soldPaid+=q;s.revPaid+=loanAmt(l);s.triSoldPaid+=q;s.triRev+=loanAmt(l)}}else s.lentOut+=loanLeft(l)}
+    else{if(l.kind==='buy'){s.bought+=q;s.cost+=loanAmt(l);s.triBought+=q}else s.borrowIn+=loanLeft(l)}});
   S.sales.forEach(sa=>{const st=ST(sa);if(st==='cancelled')return;const f=1-num(sa.discountPct)/100;
     (sa.items||[]).forEach(it=>{const s=g(it.productId),q=num(it.qty);
       if(st==='open'){if(sa.id!==excludeSaleId)s.pending+=q}
       else{s.sold+=q;if(isPaid(sa)){s.soldPaid+=q;s.revPaid+=q*num(it.unitPrice)*f}}})});
   S.adjustments.forEach(a=>{const s=g(a.productId),q=num(a.qty);if(q>=0)s.adjIn+=q;else{s.adjOut+=-q;s[a.reason==='personal'?'personal':a.reason==='damaged'?'damaged':'recount']+=-q}});
-  const fin=s=>{s.avg=s.bought?s.cost/s.bought:0;s.onHand=s.bought+s.adjIn-s.adjOut-s.sold;s.available=s.onHand-s.pending;return s};
+  const fin=s=>{s.avg=s.bought?s.cost/s.bought:0;s.onHand=s.bought+s.adjIn-s.adjOut-s.sold-s.lentOut+s.borrowIn;s.available=s.onHand-s.pending;return s};
   Object.values(m).forEach(fin);
   Object.defineProperty(m,'get',{value:id=>m[id]||fin(blank()),enumerable:false});
   return m;
@@ -84,16 +123,24 @@ function finance(){
   const st=stats();
   const done=S.sales.filter(s=>ST(s)==='completed');
   const F={st,paid:done.filter(isPaid),unpaid:done.filter(s=>!isPaid(s)),open:S.sales.filter(s=>ST(s)==='open')};
-  F.revenue=sum(F.paid,s=>s.total);F.grossSales=sum(F.paid,s=>s.subtotal);F.discounts=sum(F.paid,s=>s.discount);
+  // Tristan: vials he bought from Conan's stock (agreed price, counted once paid), vials Conan bought from him, labelling fees (counted once his order is paid)
+  const L=S.loans||[];F.triSales=L.filter(l=>l.dir==='out'&&l.kind==='buy'&&l.paid);F.triRev=sum(F.triSales,loanAmt);
+  F.triBuys=L.filter(l=>l.dir==='in'&&l.kind==='buy');F.triBuy=sum(F.triBuys,loanAmt);
+  F.tri=S.purchases.map(p=>({p,t:triInfo(p)})).filter(x=>x.t);
+  F.labelIncome=sum(F.tri.filter(x=>x.t.paid),x=>x.t.labelFee);F.labelUnits=sum(F.tri.filter(x=>x.t.paid),x=>x.t.labelled);
+  F.salesRev=sum(F.paid,s=>s.total);
+  F.revenue=F.salesRev+F.triRev;F.grossSales=sum(F.paid,s=>s.subtotal)+F.triRev;F.discounts=sum(F.paid,s=>s.discount);
   F.owed=sum(F.unpaid,s=>s.total);F.openValue=sum(F.open,s=>s.total);
-  F.expenses=sum(S.purchases,pNet);F.shipping=sum(S.purchases,p=>p.shippingCAD);F.pDisc=sum(S.purchases,pDisc);F.pCred=sum(S.purchases,pCred);
+  F.expenses=sum(S.purchases,pNetC)+F.triBuy;F.shipping=sum(S.purchases,p=>num(p.shippingCAD)-(triInfo(p)?.ship||0));F.pDisc=sum(S.purchases,pDisc);F.pCred=sum(S.purchases,pCred);
   F.cat={peptide:0,bac:0,other:0};
-  S.purchases.forEach(p=>(p.items||[]).forEach(i=>{const c=prod(i.productId)?.category||i.category||'peptide';F.cat[c]=(F.cat[c]||0)+num(i.lineCAD)}));
+  S.purchases.forEach(p=>(p.items||[]).forEach(i=>{if(isTri(i))return;const c=prod(i.productId)?.category||i.category||'peptide';F.cat[c]=(F.cat[c]||0)+num(i.lineCAD)}));
   F.usdOrders=S.purchases.filter(p=>(p.items||[]).some(i=>i.currency==='USD')||(p.shippingCurrency==='USD'&&num(p.shipping))).length;
   Object.assign(F,{cogs:0,unpaidCost:0,personalCost:0,damagedCost:0,recountCost:0,stockValue:0,addedValue:0,negUnits:0,
-    personalUnits:0,damagedUnits:0,recountUnits:0,unitsOnHand:0,pendingUnits:0,soldPaidUnits:0,rows:[]});
+    personalUnits:0,damagedUnits:0,recountUnits:0,unitsOnHand:0,pendingUnits:0,soldPaidUnits:0,rows:[],
+    onOrderUnits:0,onOrderCost:0,lentUnits:0,lentCost:0,borrowUnits:0,borrowCost:0,triCogs:0});
   const ids=new Set([...S.products.map(p=>p.id),...Object.keys(st)]);
   ids.forEach(id=>{const s=st.get(id),p=prod(id)||{id,name:'(deleted item)',strength:''};
+    F.onOrderUnits+=s.onOrder;F.onOrderCost+=s.orderCost;F.lentUnits+=s.lentOut;F.lentCost+=s.lentOut*s.avg;F.borrowUnits+=s.borrowIn;F.borrowCost+=s.borrowIn*s.avg;F.triCogs+=s.triSoldPaid*s.avg;
     const cg=s.soldPaid*s.avg;F.cogs+=cg;F.unpaidCost+=(s.sold-s.soldPaid)*s.avg;F.soldPaidUnits+=s.soldPaid;
     F.personalCost+=s.personal*s.avg;F.damagedCost+=s.damaged*s.avg;F.recountCost+=s.recount*s.avg;
     F.personalUnits+=s.personal;F.damagedUnits+=s.damaged;F.recountUnits+=s.recount;
@@ -101,14 +148,17 @@ function finance(){
     if(s.onHand<0)F.negUnits+=-s.onHand;
     if(s.bought||s.sold||s.adjIn)F.rows.push({p,s,cogs:cg,profit:s.revPaid-cg})});
   F.lossCost=F.personalCost+F.damagedCost+F.recountCost;
-  F.gross=F.revenue-F.cogs;F.net=F.gross-F.lossCost;
+  F.gross=F.revenue-F.cogs;F.net=F.gross+F.labelIncome-F.lossCost;
   F.markup=F.cogs?F.gross/F.cogs*100:NaN;F.margin=F.revenue?F.gross/F.revenue*100:NaN;F.netMargin=F.revenue?F.net/F.revenue*100:NaN;
-  F.cash=F.revenue-F.expenses;
+  F.cash=F.revenue+F.labelIncome-F.expenses;
   // monthly: revenue in the month it was paid, expenses in the month bought, net = revenue − cost of those vials − stock used/lost that month
   const M={};const mo=k=>M[k]||(M[k]={r:0,e:0,c:0,l:0});
   F.paid.forEach(s=>{const k=String(s.paidDate||s.date||'').slice(0,7);if(k.length!==7)return;const x=mo(k);x.r+=num(s.total);
     (s.items||[]).forEach(i=>x.c+=num(i.qty)*st.get(i.productId).avg)});
-  S.purchases.forEach(p=>{const k=String(p.date||'').slice(0,7);if(k.length===7)mo(k).e+=pNet(p)});
+  F.triSales.forEach(l=>{const k=String(l.paidDate||l.date||'').slice(0,7);if(k.length!==7)return;const x=mo(k);x.r+=loanAmt(l);x.c+=num(l.qty)*st.get(l.productId).avg});
+  F.tri.forEach(({t})=>{if(!t.paid||!t.labelFee)return;const k=String(t.paidDate||'').slice(0,7);if(k.length===7)mo(k).r+=t.labelFee});
+  F.triBuys.forEach(l=>{const k=String(l.date||'').slice(0,7);if(k.length===7)mo(k).e+=loanAmt(l)});
+  S.purchases.forEach(p=>{const k=String(p.date||'').slice(0,7);if(k.length===7)mo(k).e+=pNetC(p)});
   S.adjustments.forEach(a=>{const q=num(a.qty);const k=String(a.date||'').slice(0,7);if(q<0&&k.length===7)mo(k).l+=-q*st.get(a.productId).avg});
   F.months=Object.keys(M).sort().reverse().map(k=>({k,...M[k],n:M[k].r-M[k].c-M[k].l}));
   F.rows.sort((a,b)=>b.s.revPaid-a.s.revPaid||b.s.bought-a.s.bought);
@@ -144,31 +194,64 @@ const salePill=s=>{const st=ST(s);if(st==='open')return'<span class="pill open">
 /* ---------- Purchases ---------- */
 function vPurchases(){
   const list=[...S.purchases].sort(byDateDesc);
-  const total=sum(list,pNet),units=sum(list,p=>sum(p.items||[],i=>i.units));
+  const total=sum(list,pNetC),units=sum(list,p=>sum((p.items||[]).filter(i=>!isTri(i)),recvU));
+  const waitU=sum(list,p=>sum(p.items||[],i=>lineUnits(i)-recvU(i))),unpaid=sum(list,p=>sum((p.items||[]).filter(i=>!linePaid(i)),i=>i.lineCAD));
   return `${banner()}
-  <div class="head"><div><h1>Purchases</h1><p>USD converts to CAD at the rate saved on each order. BAC water is logged in CAD.</p></div>
+  <div class="head"><div><h1>Purchases</h1><p>USD converts to CAD at the rate saved on each order. Items go into stock once you mark them received.</p></div>
   <button class="btn primary" data-act="new-purchase">+ New purchase</button></div>
   <div class="kpis">${kpi('Spent (CAD)',cad(total),'hl')}${kpi('Orders',list.length)}${kpi('Units in',units)}</div>
+  ${waitU||r2(unpaid)?`<div class="note">${waitU?`<b>${plural(waitU,'unit')}</b> still to arrive`:''}${waitU&&r2(unpaid)?' · ':''}${r2(unpaid)?`<b>${cad(unpaid)}</b> of items not paid to the supplier yet`:''}</div>`:''}
   <div class="list">${list.length?list.map(cardPurchase).join(''):empty('No purchases logged yet','Tap New purchase to log an order. Choose Kit for 10 vials or Single for one item.')}</div>`;
 }
+const recvPill=i=>{const u=lineUnits(i),r=recvU(i);return r>=u?'<span class="pill paid">Received</span>':r>0?`<span class="pill open">${r} of ${u} received</span>`:'<span class="pill unpaid">Not received</span>'};
+const paidPill=i=>linePaid(i)?'<span class="pill paid">Paid</span>':'<span class="pill unpaid">Not paid</span>';
+const triPill='<span class="pill tri">Tristan</span>';
 function cardPurchase(p){
-  const items=p.items||[],units=sum(items,i=>i.units);
+  const items=p.items||[],units=sum(items,i=>i.units),t=triInfo(p),all=pAllIn(p),allPaid=items.every(linePaid);
   const names=items.map(lineName).slice(0,3).join(', ')+(items.length>3?` +${items.length-3} more`:'');
+  const left=sum(items,i=>lineUnits(i)-recvU(i));
+  const status=(all?'':`<span class="pill open">${left} to arrive</span> `)+(allPaid?'':'<span class="pill unpaid">Not all paid</span> ')+(t?triPill:'');
   return `<details class="card"><summary>
-    <div class="sum-main"><b>${esc(fmtDate(p.date))}${p.supplier?' · '+esc(p.supplier):''}</b><small>${esc(names)||'Shipping only'}</small></div>
+    <div class="sum-main"><b>${esc(fmtDate(p.date))}${p.supplier?' · '+esc(p.supplier):''}</b><small>${esc(names)||'Shipping only'}</small>${status.trim()?`<small class="pills">${status}</small>`:''}</div>
     <div class="sum-amt">${cad(pNet(p))}<small>${units} units</small></div>${chev}</summary>
     <div class="detail"><div class="lines">
-    ${items.map(i=>`<div class="line"><div>${esc(lineName(i))}<small>${i.mode==='kit'?`${i.qty} kit${i.qty==1?'':'s'} · ${i.units} vials`:`${i.qty} single${i.qty==1?'':'s'}`} @ ${cur(num(i.unitCost),i.currency)}${i.mode==='kit'?'/kit':''}</small></div><div class="money">${cad(i.lineCAD)}<small style="text-align:right">${cad(lineLanded(i,p)/(num(i.units)||1))}/unit landed</small></div></div>`).join('')}
+    ${items.map(i=>`<div class="line"><div>${esc(lineName(i))}<small>${i.mode==='kit'?`${i.qty} kit${i.qty==1?'':'s'} · ${i.units} vials`:`${i.qty} single${i.qty==1?'':'s'}`} @ ${cur(num(i.unitCost),i.currency)}${i.mode==='kit'?'/kit':''}</small><small class="pills">${isTri(i)?triPill+' ':''}${recvPill(i)} ${paidPill(i)}</small></div><div class="money">${cad(i.lineCAD)}<small style="text-align:right">${isTri(i)?'at full price':cad(lineLandedC(i,p)/(num(i.units)||1))+'/unit landed'}</small></div></div>`).join('')}
     ${num(p.shipping)?`<div class="line"><div>Shipping<small>${cur(num(p.shipping),p.shippingCurrency)}</small></div><div class="money">${cad(p.shippingCAD)}</div></div>`:''}
     ${pDiscPct(p)?`<div class="line"><div>Discount ${pct(pDiscPct(p))}<small>off the items</small></div><div class="money credit">−${cad(pDisc(p))}</div></div>`:''}
     ${pCredits(p).map(c=>`<div class="line"><div>Credit${c.note?' · '+esc(c.note):''}<small>${cur(num(c.amount),c.currency)}</small></div><div class="money credit">−${cad(c.cad)}</div></div>`).join('')}
     ${pDiscPct(p)||pCredits(p).length?`<div class="line"><div><b>Order total</b></div><div class="money"><b>${cad(pNet(p))}</b></div></div>`:''}
+    ${t?`<div class="line"><div>${PARTNER}’s share<small>items ${cad(t.items)} + ${pct(t.share*100)} of shipping ${cad(t.ship)}${t.labelFee?` + labelling ${cad(t.labelFee)}`:''}</small></div><div class="money">${cad(t.total)}</div></div>
+    <div class="line"><div><b>Your cost</b></div><div class="money"><b>${cad(pNetC(p))}</b></div></div>`:''}
     </div>
+    <div class="sale-actions"><button class="btn teal sm" data-act="pr-open" data-id="${esc(p.id)}">${all&&allPaid?'Received / paid ✓':'Mark received / paid'}</button>
+    <button class="btn sm" data-act="edit-purchase" data-id="${esc(p.id)}">Edit purchase</button>
+    ${t?`<a class="btn sm" href="#tristan">${PARTNER}’s order →</a>`:''}</div>
     <div class="sub"><label>Date <input class="dateedit" type="date" data-editdate="purchases" data-id="${esc(p.id)}" value="${esc(p.date)}"></label></div>
     <div class="sub"><span>${items.some(i=>i.currency==='USD')||p.shippingCurrency==='USD'?`Rate 1 USD = ${num(p.fxRate).toFixed(4)} CAD`:'Paid in CAD'}${p.note?' · '+esc(p.note):''}</span>
     <span class="row"><button class="btn sm" data-act="pa-open" data-id="${esc(p.id)}">${pDiscPct(p)||pCredits(p).length?'Edit discount / credit':'+ Discount / credit'}</button>
     <button class="btn danger" data-act="del" data-col="purchases" data-id="${esc(p.id)}">Delete</button></span></div></div></details>`;
 }
+/* Mark received / paid, line by line (PR sheet) */
+let PR=null;
+function openRecv(id){const p=S.purchases.find(x=>x.id===id);if(!p)return;
+  PR={id,date:p.date,lines:(p.items||[]).map(i=>({recv:String(recvU(i)),paid:linePaid(i)}))};openSheet('Received & paid',renderPR)}
+function renderPR(){const p=S.purchases.find(x=>x.id===PR.id);if(!p)return closeSheet();const items=p.items||[];
+  body().innerHTML=`<div class="note">${esc(fmtDate(p.date))}${p.supplier?' · '+esc(p.supplier):''} · Items only count in your stock once they’re received. Enter how many have arrived so far.</div>
+  <div class="row"><button class="btn sm" data-act="pr-allin">Everything received</button><button class="btn sm" data-act="pr-allpaid">Everything paid</button></div>
+  ${items.map((i,ix)=>{const l=PR.lines[ix],u=lineUnits(i);return `<div class="lineform">
+    <div class="top-row"><b style="flex:1">${esc(lineName(i))}</b>${isTri(i)?triPill:''}</div>
+    <div class="note">${i.mode==='kit'?`${i.qty} kit${i.qty==1?'':'s'} · `:''}${plural(u,unitWord(prod(i.productId)))} ordered · ${cad(i.lineCAD)}</div>
+    <div class="opts" style="align-items:end">
+      <label class="field" style="flex:1"><span>Received so far</span><input id="pr-r-${ix}" data-prl="recv" data-i="${ix}" inputmode="numeric" value="${esc(l.recv)}"></label>
+      <button class="btn sm" data-act="pr-all1" data-i="${ix}">All ${u}</button><button class="btn sm ghost" data-act="pr-none1" data-i="${ix}">None</button></div>
+    <div class="seg" role="group" aria-label="Paid to supplier">${[[true,'Paid'],[false,'Not paid']].map(([v,lb])=>`<button data-act="pr-paid" data-i="${ix}" data-v="${v}" aria-pressed="${l.paid===v}">${lb}</button>`).join('')}</div></div>`}).join('')}
+  <button class="btn primary block" data-act="pr-save">Save</button>`}
+function savePR(){const p=S.purchases.find(x=>x.id===PR.id);if(!p)return closeSheet();let bad=false;
+  (p.items||[]).forEach((i,ix)=>{const l=PR.lines[ix],u=lineUnits(i);const r=Math.round(num(l.recv));if(r<0||r>u||!/^\s*\d+\s*$/.test(String(l.recv)))bad=true});
+  if(bad)return toast('Received must be a whole number from 0 up to the amount ordered');
+  // write only what changed, so an untouched line stays exactly as it was saved
+  (p.items||[]).forEach((i,ix)=>{const l=PR.lines[ix],r=Math.round(num(l.recv));if(r!==recvU(i))i.recvUnits=r;if(l.paid!==linePaid(i))i.paid=l.paid});
+  commit();closeSheet();toast('Purchase updated')}
 
 /* ---------- Sales ---------- */
 function customers(filter){
@@ -258,12 +341,12 @@ function invList(){
   if(!ps.length)return S.products.length?empty('Nothing matches','Clear the search or filter.'):empty('No items yet','Add an item, or log a purchase and your stock appears here.');
   let last=null;
   return ps.map(p=>{
-    const s=st.get(p.id),[k,l]=status(s.available),never=s.bought+s.adjIn===0;
+    const s=st.get(p.id),[k,l]=status(s.available),never=s.bought+s.adjIn+s.borrowIn===0;
     let h='';if(p.category!==last){last=p.category;h=`<h2>${p.category==='peptide'?'Peptides':p.category==='bac'?'Bacteriostatic water':'Supplies & other'}</h2>`}
     return h+`<button class="item" data-act="product" data-id="${esc(p.id)}">${photoOf(p)?`<img class="thumb" src="${photoOf(p)}" alt="">`:`<span class="cap" style="background:${capColor(p)}"></span>`}
       <div class="sum-main"><b>${esc(p.name)} <span style="color:var(--muted);font-weight:500">${esc(p.strength||'')}</span></b>
-      <small>${s.avg?`${cad(s.avg)} cost`:'No cost yet'} · ${num(p.price)?`sells ${cad(p.price)}`:'no sale price'}${s.personal?` · ${s.personal} personal`:''}</small></div>
-      <div class="stock"><b>${s.onHand}</b>${never?'<span class="pill neu">Not bought</span>':`<span class="pill ${k}">${l}</span>`}${s.pending?`<span class="pend" style="${s.available<0?'color:var(--bad)':''}">${s.pending} pending · ${s.available<0?`short ${-s.available}`:`${s.available} free`}</span>`:''}</div></button>`}).join('');
+      <small>${s.avg?`${cad(s.avg)} cost`:'No cost yet'} · ${num(p.price)?`sells ${cad(p.price)}`:'no sale price'}${s.personal?` · ${s.personal} personal`:''}${s.onOrder?` · <b style="color:var(--warn)">${s.onOrder} on order</b>`:''}${s.lentOut?` · ${s.lentOut} lent to ${PARTNER}`:''}${s.borrowIn?` · ${s.borrowIn} borrowed from ${PARTNER}`:''}</small></div>
+      <div class="stock"><b>${s.onHand}</b>${never?(s.onOrder?'<span class="pill open">On order</span>':'<span class="pill neu">Not bought</span>'):`<span class="pill ${k}">${l}</span>`}${s.pending?`<span class="pend" style="${s.available<0?'color:var(--bad)':''}">${s.pending} pending · ${s.available<0?`short ${-s.available}`:`${s.available} free`}</span>`:''}</div></button>`}).join('');
 }
 function adjLog(){
   const a=[...S.adjustments].sort(byDateDesc).slice(0,12);
@@ -273,6 +356,209 @@ function adjLog(){
 const adjRow=a=>`<div class="line"><div>${esc(a.name||label(prod(a.productId)))}<small>${esc(fmtDate(a.date))} · ${esc(REASONS[a.reason]||a.reason)}${a.note?' · '+esc(a.note):''}</small></div>
   <div class="row" style="flex-wrap:nowrap"><b class="money" style="color:${num(a.qty)<0?'var(--bad)':'var(--good)'}">${num(a.qty)>0?'+':''}${num(a.qty)}</b><button class="btn danger sm" data-act="del" data-col="adjustments" data-id="${esc(a.id)}">Delete</button></div></div>`;
 
+/* ---------- Tristan: his orders at cost, labelling, and lending both ways (v4.5) ---------- */
+const DIR_LABEL={out:`${PARTNER} borrowed from me`,in:`I borrowed from ${PARTNER}`};
+function triTotals(){
+  const orders=S.purchases.map(p=>({p,t:triInfo(p)})).filter(x=>x.t);
+  const unpaidOrders=orders.filter(x=>!x.t.paid);
+  const handedOwed=sum(unpaidOrders.filter(x=>x.t.hand.length),x=>x.t.total),notHanded=sum(unpaidOrders.filter(x=>!x.t.hand.length),x=>x.t.total);
+  const L=S.loans||[];
+  const outBuyOwed=sum(L.filter(l=>l.dir==='out'&&l.kind==='buy'&&!l.paid),loanAmt),inBuyOwed=sum(L.filter(l=>l.dir==='in'&&l.kind==='buy'&&!l.paid),loanAmt);
+  const vials=dir=>{const m={};L.filter(l=>l.dir===dir&&loanLeft(l)>0).forEach(l=>m[l.productId]=(m[l.productId]||0)+loanLeft(l));return m};
+  return{orders,heOwes:handedOwed+outBuyOwed,notHanded,iOwe:inBuyOwed,heOwesV:vials('out'),iOweV:vials('in')};
+}
+function vTristan(){
+  if(!LOADED.has('loans')&&!S.dbErr)return `${banner()}<div class="empty"><b>Loading…</b><p>Getting ${PARTNER}’s records.</p></div>`;
+  const T=triTotals(),hv=Object.values(T.heOwesV).reduce((a,b)=>a+b,0),iv=Object.values(T.iOweV).reduce((a,b)=>a+b,0);
+  const owedList=(m,empty1)=>{const e=Object.entries(m);return e.length?e.map(([pid,q])=>`<div class="line"><div>${esc(label(prod(pid)))}</div><b class="money">${q}</b></div>`).join(''):`<div class="note">${empty1}</div>`};
+  const loans=[...(S.loans||[])].sort(byDateDesc);
+  return `${banner()}
+  <div class="head"><div><h1>${PARTNER}</h1><p>His orders go through at cost and stay out of your stock and finances. Lending is tracked both ways.</p></div></div>
+  <div class="kpis">${kpi(`${PARTNER} owes you`,cad(T.heOwes),'hl',T.notHanded?`+ ${cadS(T.notHanded)} not handed over yet`:'')}${kpi(`You owe ${PARTNER}`,cad(T.iOwe))}${kpi('Vials owed',`${hv} / ${iv}`,'',`he owes ${hv} · you owe ${iv}`)}</div>
+  <div class="grid2"><button class="btn primary block" data-act="loan-new" data-dir="out">+ ${PARTNER} borrows from me</button><button class="btn block" data-act="loan-new" data-dir="in">+ I borrow from ${PARTNER}</button></div>
+  <h2>Vials owed back (trades)</h2>
+  <div class="grid2 tri-owed"><div class="panel"><b class="sub-h">${PARTNER} owes you</b><div class="lines">${owedList(T.heOwesV,'Nothing owed')}</div></div>
+  <div class="panel"><b class="sub-h">You owe ${PARTNER}</b><div class="lines">${owedList(T.iOweV,'Nothing owed')}</div></div></div>
+  <h2>His orders</h2>
+  <div class="list">${T.orders.length?[...T.orders].sort((a,b)=>byDateDesc(a.p,b.p)).map(({p,t})=>cardTriOrder(p,t)).join(''):empty('No orders for '+PARTNER+' yet',`When you log a purchase, set any item to “For: ${PARTNER}”. It shows up here at cost.`)}</div>
+  <h2>Lending</h2>
+  <div class="list">${loans.length?loans.map(loanRow).join(''):empty('Nothing lent or borrowed yet','Use the buttons above when one of you borrows vials from the other.')}</div>`;
+}
+function cardTriOrder(p,t){
+  const arrived=t.recv>=t.units,canHand=t.waiting>0;
+  const st=(arrived?'':`<span class="pill open">${t.recv} of ${t.units} arrived</span> `)+(t.hand.length?(t.waiting?`<span class="pill open">${t.waiting} ready to hand over</span> `:'<span class="pill neu">Handed over</span> '):(canHand?'<span class="pill open">Ready to hand over</span> ':''))+(t.paid?'<span class="pill paid">Paid</span>':'<span class="pill unpaid">Unpaid</span>');
+  return `<details class="card"><summary><div class="avatar">${esc(initials(PARTNER))}</div>
+    <div class="sum-main"><b>${esc(fmtDate(p.date))}${p.supplier?' · '+esc(p.supplier):''}</b><small>${esc(t.lines.map(lineName).join(', '))}</small><small class="pills">${st}</small></div>
+    <div class="sum-amt">${cad(t.total)}<small>${plural(t.units,'vial')}</small></div>${chev}</summary>
+    <div class="detail"><div class="lines">
+    ${t.lines.map(i=>`<div class="line"><div>${esc(lineName(i))}<small>${plural(lineUnits(i),unitWord(prod(i.productId)))} · ${cad(num(i.lineCAD)/(lineUnits(i)||1))} each</small><small class="pills">${recvPill(i)}</small></div><div class="money">${cad(i.lineCAD)}</div></div>`).join('')}
+    <div class="line"><div>Shipping share<small>${pct(t.share*100)} of ${cad(p.shippingCAD)}</small></div><div class="money">${cad(t.ship)}</div></div>
+    ${t.hand.map(h=>`<div class="line"><div>Handed over ${esc(fmtDate(h.date))}<small>${plural(sum(Object.values(h.units||{}),v=>v),'vial')} · ${num(h.labelled)} labelled × ${cad(num(h.rate??LABEL_RATE))}</small></div><div class="money">${cad(num(h.labelled)*num(h.rate??LABEL_RATE))}</div></div>`).join('')}
+    <div class="line"><div><b>Total ${t.paid?'paid':'owed'}</b>${t.paid?`<small>Paid ${esc(fmtDate(t.paidDate))}</small>`:''}</div><div class="money"><b>${cad(t.total)}</b></div></div></div>
+    <div class="sale-actions">${canHand?`<button class="btn teal sm" data-act="th-open" data-id="${esc(p.id)}">Hand over to ${PARTNER}</button>`:''}
+    ${t.paid?`<button class="btn ghost sm" data-act="tri-unpay" data-id="${esc(p.id)}">Mark unpaid</button>`:`<button class="btn teal sm" data-act="tri-pay" data-id="${esc(p.id)}">Mark paid</button>`}
+    <button class="btn sm" data-act="tri-doc" data-id="${esc(p.id)}">Order summary (JPEG)</button>
+    ${t.hand.length?`<button class="btn danger sm" data-act="th-undo" data-id="${esc(p.id)}">Undo last hand-over</button>`:''}</div>
+    ${!arrived?`<div class="note">${t.units-t.recv} still to arrive. Mark them received on the purchase (Purchases tab) when they come in.</div>`:''}</div></details>`;
+}
+function loanRow(l){
+  const p=prod(l.productId),q=num(l.qty),left=loanLeft(l),ret=loanRet(l);
+  let stat='',acts='';
+  if(l.kind==='buy'){stat=l.paid?`<span class="pill paid">Paid ${esc(fmtDate(l.paidDate))}</span>`:'<span class="pill unpaid">Unpaid</span>';
+    acts=l.paid?`<button class="btn ghost sm" data-act="loan-unpay" data-id="${esc(l.id)}">Mark unpaid</button>`:`<button class="btn teal sm" data-act="loan-pay" data-id="${esc(l.id)}">Mark paid</button>`}
+  else{stat=left?`<span class="pill open">${ret?`${ret} of ${q} returned · `:''}${left} owed back</span>`:'<span class="pill paid">All returned</span>';
+    if(left)acts=`<button class="btn teal sm" data-act="ret-open" data-id="${esc(l.id)}">${l.dir==='out'?`${PARTNER} returned some`:`I returned some`}</button>`}
+  return `<div class="sale"><div class="sale-h"><span>${esc(fmtDate(l.date))} · ${esc(DIR_LABEL[l.dir]||'')}</span><span class="money">${l.kind==='buy'?cad(loanAmt(l)):plural(q,'vial')}</span></div>
+    <div class="sale-items">${q} × ${esc(p?label(p):l.name||'Unknown item')} · ${l.kind==='buy'?`bought at ${cad(l.price)} each`:'trade · give back the same'}${(l.returns||[]).length?`<br><small class="note">Returned: ${(l.returns||[]).map(r=>`${num(r.qty)} on ${esc(fmtDate(r.date))}`).join(', ')}</small>`:''}${l.note?`<br><small class="note">${esc(l.note)}</small>`:''}</div>
+    <div class="sale-actions">${stat}${acts}<span style="flex:1"></span><button class="btn sm" data-act="loan-edit" data-id="${esc(l.id)}">Edit</button><button class="btn danger sm" data-act="del" data-col="loans" data-id="${esc(l.id)}">Delete</button></div></div>`;
+}
+/* hand over to Tristan: asks how many vials are being labelled */
+let TH=null;
+function lastRate(){let r=LABEL_RATE,d='';S.purchases.forEach(p=>((p.tri&&p.tri.handed)||[]).forEach(h=>{if(String(h.date||'')>=d&&h.rate!=null){d=String(h.date||'');r=num(h.rate)}}));return r}
+function triWaitingFor(p){const got={},gave={};pTriLines(p).forEach(i=>got[i.productId]=(got[i.productId]||0)+recvU(i));
+  ((p.tri&&p.tri.handed)||[]).forEach(h=>Object.entries(h.units||{}).forEach(([k,v])=>gave[k]=(gave[k]||0)+num(v)));
+  const ord={};pTriLines(p).forEach(i=>ord[i.productId]=(ord[i.productId]||0)+lineUnits(i));
+  return Object.keys(ord).map(pid=>({pid,ordered:ord[pid],got:got[pid]||0,gave:gave[pid]||0,wait:Math.max(0,(got[pid]||0)-(gave[pid]||0))}))}
+function openHand(id){const p=S.purchases.find(x=>x.id===id);if(!p)return;const w=triWaitingFor(p);
+  TH={id,date:today(),units:Object.fromEntries(w.map(x=>[x.pid,String(x.wait)])),labelled:'',rate:String(lastRate()),step:'form'};openSheet(`Hand over to ${PARTNER}`,renderTH)}
+function thCalc(){const p=S.purchases.find(x=>x.id===TH.id),t=triInfo(p);const units=sum(Object.values(TH.units),v=>Math.round(num(v)));const fee=Math.round(num(TH.labelled))*num(TH.rate);return{p,t,units,fee,total:t.total+fee}}
+function renderTH(){const c=thCalc();if(!c.p||!c.t)return closeSheet();const w=triWaitingFor(c.p);
+  if(TH.step==='paid'){const t=triInfo(c.p);body().innerHTML=`<div class="askpaid"><div class="ap-q">Handed over. Has <b>${PARTNER}</b> paid for this order?</div>
+    <div class="ap-amt">${cad(t.total)}</div>
+    <button class="btn primary block" data-act="th-paid-yes">Yes, he’s paid</button>
+    <button class="btn block" data-act="th-paid-no">Not yet</button></div>`;return}
+  if(TH.step==='done'){const t=triInfo(c.p);body().innerHTML=`<div class="okbox"><b>${PARTNER} · ${cad(t.total)}</b><div>${t.paid?'Handed over and marked <b>paid</b>.':`Handed over. It shows in <b>${PARTNER} owes you</b> until you mark it paid.`}</div></div>
+    <button class="btn primary block" data-act="tri-doc" data-id="${esc(c.p.id)}">Order summary for ${PARTNER} (JPEG)</button>
+    <button class="btn ghost block" data-act="close">Done</button>`;return}
+  body().innerHTML=`<div class="note">${esc(fmtDate(c.p.date))}${c.p.supplier?' · '+esc(c.p.supplier):''} · His items at cost</div>
+  <h2>What you’re handing over</h2>
+  ${w.map(x=>`<div class="lineform"><b>${esc(label(prod(x.pid)))}</b><div class="note">${x.ordered} ordered · ${x.got} arrived · ${x.gave} handed over already</div>
+    ${x.wait?`<label class="field"><span>Handing over now (up to ${x.wait})</span><input id="th-u-${esc(x.pid)}" data-thu="${esc(x.pid)}" inputmode="numeric" value="${esc(TH.units[x.pid])}"></label>`:`<div class="note">Nothing waiting to hand over.</div>`}</div>`).join('')}
+  <h2>Labelling</h2>
+  <div class="lineform"><label class="field"><span>How many vials are you labelling for him?</span><input id="th-lab" data-th="labelled" inputmode="numeric" value="${esc(TH.labelled)}" placeholder="0"></label>
+  <div class="grid2"><label class="field"><span>Labelling per vial (CAD)</span><input id="th-rate" data-th="rate" inputmode="decimal" value="${esc(TH.rate)}"></label>
+  <label class="field"><span>Date</span><input type="date" id="th-date" data-th="date" value="${esc(TH.date)}"></label></div>
+  <div class="note">Labelling is counted as your income once ${PARTNER} pays for the order.</div></div>
+  <div class="totals" id="th-totals">${thTotals(c)}</div>
+  <button class="btn primary block" data-act="th-save">Hand over</button>`}
+function thTotals(c){return `<div class="line"><span>His items at cost</span><b class="money">${cad(c.t.items)}</b></div>
+  <div class="line"><span>Shipping share (${pct(c.t.share*100)})</span><b class="money">${cad(c.t.ship)}</b></div>
+  ${c.t.labelFee?`<div class="line"><span>Labelling already charged (${c.t.labelled} vials)</span><b class="money">${cad(c.t.labelFee)}</b></div>`:''}
+  <div class="line"><span>Labelling now · ${Math.round(num(TH.labelled))} × ${cad(num(TH.rate))}</span><b class="money">${cad(c.fee)}</b></div>
+  <div class="line grand"><span>${PARTNER} owes for this order</span><span class="money">${cad(c.total)}</span></div>`}
+function saveTH(){const c=thCalc();const w=Object.fromEntries(triWaitingFor(c.p).map(x=>[x.pid,x.wait]));
+  const units={};for(const [pid,v] of Object.entries(TH.units)){if(!/^\s*\d*\s*$/.test(String(v)))return toast('Enter whole numbers of vials');const n=Math.round(num(v));if(n>(w[pid]||0))return toast(`Only ${w[pid]||0} × ${label(prod(pid))} waiting to hand over`);if(n>0)units[pid]=n}
+  const n=sum(Object.values(units),v=>v);if(!n)return toast('Enter how many vials you’re handing over');
+  if(!/^\s*\d*\s*$/.test(String(TH.labelled)))return toast('Labelling must be a whole number of vials');
+  const lab=Math.round(num(TH.labelled));if(lab>n)return toast(`You can’t label more than the ${n} vials you’re handing over`);
+  if(!(num(TH.rate)>=0))return toast('Enter the labelling price per vial');
+  const p=c.p;p.tri=p.tri||{};p.tri.handed=[...(p.tri.handed||[]),{date:TH.date||today(),units,labelled:lab,rate:r2(num(TH.rate))}];
+  commit();TH.step=p.tri.paid?'done':'paid';renderTH()}
+function setTriPaid(id,paid){const p=S.purchases.find(x=>x.id===id);if(!p)return;p.tri=p.tri||{};if(paid){p.tri.paid=true;p.tri.paidDate=today()}else{p.tri.paid=false;p.tri.paidDate=null}commit()}
+/* lend / borrow */
+let LN=null,RT=null;
+function openLoan(dir,id){const l=id?(S.loans||[]).find(x=>x.id===id):null;
+  LN=l?{id:l.id,dir:l.dir,pid:l.productId,qty:String(num(l.qty)),kind:l.kind,price:l.price!=null?String(l.price):'',paid:!!l.paid,date:l.date,note:l.note||''}
+    :{id:null,dir,pid:'',qty:'1',kind:'trade',price:'',paid:false,date:today(),note:''};
+  openSheet(l?'Edit':(dir==='out'?`${PARTNER} borrows from me`:`I borrow from ${PARTNER}`),renderLN)}
+function renderLN(){const p=prod(LN.pid),st=stats(),s=p?st.get(p.id):null;
+  const own=LN.id?(S.loans||[]).find(x=>x.id===LN.id):null,ownOut=own&&own.dir==='out'&&own.productId===LN.pid?(own.kind==='buy'?num(own.qty):loanLeft(own)):0;
+  body().innerHTML=`
+  <div class="seg" role="group" aria-label="Direction" style="display:grid">${[['out',`${PARTNER} borrows from me`],['in',`I borrow from ${PARTNER}`]].map(([v,lb])=>`<button data-act="ln-set" data-k="dir" data-v="${v}" aria-pressed="${LN.dir===v}">${lb}</button>`).join('')}</div>
+  <label class="field"><span>Item</span><select id="ln-pid" data-ln="pid">${productOptions(LN.pid)}</select></label>
+  ${p&&LN.dir==='out'?`<div class="${num(LN.qty)>s.available+ownOut?'warn':'note'}">${Math.max(0,s.available+ownOut)} available in your stock</div>`:''}
+  <div class="grid2"><label class="field"><span>Vials</span><input id="ln-qty" data-ln="qty" inputmode="numeric" value="${esc(LN.qty)}"></label>
+  <label class="field"><span>Date</span><input type="date" id="ln-date" data-ln="date" value="${esc(LN.date)}"></label></div>
+  <h2>How it’s settled</h2>
+  <div class="seg" role="group" aria-label="Trade or purchase" style="display:grid">${[['trade','Trade · give back the same'],['buy','Purchase · agreed price']].map(([v,lb])=>`<button data-act="ln-set" data-k="kind" data-v="${v}" aria-pressed="${LN.kind===v}">${lb}</button>`).join('')}</div>
+  ${LN.kind==='buy'?`<div class="lineform"><label class="field"><span>Agreed price per vial (CAD)</span><input id="ln-price" data-ln="price" inputmode="decimal" value="${esc(LN.price)}" placeholder="0.00"></label>
+    <div class="seg" role="group" aria-label="Paid">${[[true,'Paid'],[false,'Not paid yet']].map(([v,lb])=>`<button data-act="ln-paid" data-v="${v}" aria-pressed="${LN.paid===v}">${lb}</button>`).join('')}</div>
+    <div class="totals" id="ln-totals">${lnTotals()}</div></div>`
+  :`<div class="note">${LN.dir==='out'?`${PARTNER} will give you back the same number of the same product. Until then it shows as owed to you, and the vials are out of your stock.`:`You’ll give ${PARTNER} back the same number of the same product. Until then it shows as owed to him. The vials are in your stock meanwhile.`}</div>`}
+  <label class="field"><span>Note (optional)</span><input id="ln-note" data-ln="note" value="${esc(LN.note)}"></label>
+  <button class="btn primary block" data-act="ln-save">${LN.id?'Save changes':'Save'}</button>`}
+function lnTotals(){const p=prod(LN.pid),q=num(LN.qty),pr=num(LN.price),tot=q*pr;
+  if(LN.dir==='in')return `<div class="line grand"><span>You pay ${PARTNER}</span><span class="money">${cad(tot)}</span></div><div class="note">This price becomes your cost for these vials.</div>`;
+  const avg=p?stats().get(p.id).avg:0,cost=q*avg,pl=tot-cost;
+  return `<div class="line"><span>${PARTNER} pays you</span><b class="money">${cad(tot)}</b></div><div class="line"><span>Your cost (${q} × ${cad(avg)})</span><b class="money">${cad(cost)}</b></div>
+  <div class="line grand"><span>${pl>=0?'Profit':'Loss'}</span><span class="money" style="color:${r2(pl)<0?'var(--bad)':'var(--good)'}">${cad(pl)}</span></div><div class="note">Counted in your Financials once it’s marked paid.</div>`}
+function saveLN(){if(!LOADED.has('loans'))return toast('Still loading — try again in a moment');
+  if(!LN.pid)return toast('Choose an item');const q=num(LN.qty);if(!(q>0)||Math.round(q)!==q)return toast('Enter a whole number of vials');
+  if(LN.kind==='buy'&&!(num(LN.price)>=0&&String(LN.price).trim()!==''))return toast('Enter the price you agreed');
+  const ex=LN.id?(S.loans||[]).find(x=>x.id===LN.id):null;
+  if(ex&&ex.kind==='trade'&&LN.kind==='trade'&&q<loanRet(ex))return toast(`${loanRet(ex)} have already been returned`);
+  const doc={id:LN.id||uid(),dir:LN.dir,productId:LN.pid,name:label(prod(LN.pid)),qty:q,kind:LN.kind,date:LN.date||today(),note:LN.note.trim(),createdAt:ex?.createdAt||Date.now()};
+  if(LN.kind==='buy'){doc.price=r2(num(LN.price));doc.paid=!!LN.paid;doc.paidDate=LN.paid?(ex&&ex.paid&&ex.paidDate?ex.paidDate:today()):null}
+  else doc.returns=ex&&ex.returns?ex.returns:[];
+  if(ex){Object.keys(ex).forEach(k=>delete ex[k]);Object.assign(ex,doc)}else S.loans.push(doc);
+  commit();closeSheet();toast('Saved')}
+function openRet(id){const l=(S.loans||[]).find(x=>x.id===id);if(!l)return;RT={id,qty:String(loanLeft(l)),date:today()};
+  openSheet(l.dir==='out'?`${PARTNER} returned vials`:`I returned vials`,()=>{body().innerHTML=`<div class="note">${num(l.qty)} × ${esc(label(prod(l.productId)))} · ${loanLeft(l)} still owed back</div>
+  <div class="grid2"><label class="field"><span>Vials returned</span><input id="rt-qty" data-rt="qty" inputmode="numeric" value="${esc(RT.qty)}"></label>
+  <label class="field"><span>Date</span><input type="date" id="rt-date" data-rt="date" value="${esc(RT.date)}"></label></div>
+  <div class="note">${l.dir==='out'?'Returned vials go back into your stock.':'Returned vials come out of your stock.'}</div>
+  <button class="btn primary block" data-act="rt-save">Save</button>`})}
+function saveRT(){const l=(S.loans||[]).find(x=>x.id===RT.id);if(!l)return closeSheet();const q=num(RT.qty);
+  if(!(q>0)||Math.round(q)!==q)return toast('Enter a whole number of vials');if(q>loanLeft(l))return toast(`Only ${loanLeft(l)} owed back`);
+  l.returns=[...(l.returns||[]),{date:RT.date||today(),qty:q}];commit();closeSheet();toast(loanLeft(l)?`${loanLeft(l)} still owed back`:'All returned')}
+
+/* ---------- Inventory check: count the shelf and compare (v4.5) ---------- */
+let CT=null;
+function shelf(pid,st=stats(),w=triWaitingBy()){const s=st.get(pid);return{s,yours:s.onHand,tri:w[pid]||0,expect:s.onHand+(w[pid]||0)}}
+const lastCount=pid=>(S.counts||[]).filter(c=>c.productId===pid).sort(byDateDesc)[0];
+const diffTxt=d=>d===0?'<span class="pill paid">Match ✓</span>':d<0?`<span class="pill unpaid">${-d} short</span>`:`<span class="pill open">${d} over</span>`;
+function vCount(){
+  if(!LOADED.has('counts')&&!S.dbErr)return `${banner()}<div class="empty"><b>Loading…</b><p>Getting your past counts.</p></div>`;
+  const st=stats(),w=triWaitingBy(),q=S.cntQ.trim().toLowerCase();
+  const ps=sortedProducts().filter(p=>!q||label(p).toLowerCase().includes(q));
+  const hist=[...(S.counts||[])].sort(byDateDesc).slice(0,40);
+  return `${banner()}
+  <div class="head"><div><h1>Inventory check</h1><p>Pick an item, count what’s on your shelf, and compare it with what the Dashboard says.</p></div></div>
+  <div class="toolbar"><input class="search" id="cntQ" type="search" placeholder="Search items" value="${esc(S.cntQ)}" aria-label="Search items"></div>
+  <div class="inv" id="cnt-list">${cntList(ps,st,w)}</div>
+  <h2>Past checks</h2>
+  ${hist.length?`<div class="card"><div class="detail" style="border:0;background:var(--surface)"><div class="lines">${hist.map(countRow).join('')}</div></div></div>`:`<div class="note">No counts yet. Each check is saved here with its date.</div>`}`;
+}
+function cntList(ps,st=stats(),w=triWaitingBy()){
+  if(!ps.length)return empty('Nothing matches','Clear the search.');
+  return ps.map(p=>{const x=shelf(p.id,st,w),lc=lastCount(p.id);
+    return `<button class="item" data-act="cnt-open" data-id="${esc(p.id)}">${photoOf(p)?`<img class="thumb" src="${photoOf(p)}" alt="">`:`<span class="cap" style="background:${capColor(p)}"></span>`}
+      <div class="sum-main"><b>${esc(p.name)} <span style="color:var(--muted);font-weight:500">${esc(p.strength||'')}</span></b>
+      <small>${lc?`Last counted ${esc(fmtDate(lc.date))} · ${num(lc.diff)===0?'matched':num(lc.diff)<0?`${-num(lc.diff)} short`:`${num(lc.diff)} over`}`:'Not counted yet'}</small></div>
+      <div class="stock"><b>${x.expect}</b><span class="pend" style="color:var(--muted)">on the shelf${x.tri?` · ${x.tri} ${PARTNER}’s`:''}</span></div></button>`}).join('')}
+const countRow=c=>`<div class="line"><div>${esc(c.name||label(prod(c.productId)))}<small>${esc(fmtDate(c.date))} · counted ${num(c.counted)}, Dashboard said ${num(c.expected)}${num(c.triWaiting)?` (incl. ${num(c.triWaiting)} ${PARTNER}’s)`:''}${num(c.diff)?(c.updated?' · stock updated':' · stock left as is'):''}</small></div>
+  <div class="row" style="flex-wrap:nowrap">${diffTxt(num(c.diff))}<button class="btn danger sm" data-act="del" data-col="counts" data-id="${esc(c.id)}">Delete</button></div></div>`;
+function openCount(pid){AF=null;CT={pid,counted:'',date:today(),step:'count'};openSheet('Count '+label(prod(pid)),renderCT)}
+function renderCT(){const p=prod(CT.pid);if(!p)return closeSheet();const x=shelf(p.id),s=x.s;
+  const n=num(CT.counted),has=String(CT.counted).trim()!=='',d=has?n-x.expect:0;
+  if(CT.step==='ask'){const to=n-x.tri;body().innerHTML=`<div class="askpaid"><div class="ap-q">You counted <b>${n}</b>, the Dashboard says <b>${x.expect}</b> (${d<0?`${-d} short`:`${d} over`}).<br>Update your inventory?</div>
+    <div class="ap-amt">${x.yours} → ${to}</div>
+    <div class="note" style="text-align:center">Your stock of ${esc(label(p))} goes from ${x.yours} to ${to}${x.tri?` (the other ${x.tri} on the shelf are ${PARTNER}’s)`:''}. It’s saved as a stock adjustment: Recount / correction.</div>
+    ${to<0?`<div class="warn">That’s below zero: fewer on the shelf than ${PARTNER}’s ${x.tri} waiting vials.</div>`:''}
+    <button class="btn primary block" data-act="ct-yes">Yes, update to ${to}</button>
+    <button class="btn block" data-act="ct-no">No, keep it as it is</button>
+    <button class="btn ghost block" data-act="ct-back">Back</button></div>`;return}
+  body().innerHTML=`${photoOf(p)?`<img class="hero-vial" src="${photoOf(p)}" alt="${esc(label(p))} vial" style="max-width:180px">`:''}
+  <h2>What the Dashboard says</h2>
+  <div class="eq">${ln('','Your stock on hand',String(x.yours))}${x.tri?ln('+',`${PARTNER}’s vials waiting to hand over`,String(x.tri)):''}${ln('=','Expected on the shelf',String(x.expect),1)}</div>
+  <div class="note">${s.pending?`${s.pending} of yours are set aside for open orders (still on the shelf). `:''}${s.lentOut?`${s.lentOut} lent to ${PARTNER} (not on the shelf). `:''}${s.borrowIn?`${s.borrowIn} borrowed from ${PARTNER} are included. `:''}${s.onOrder?`${s.onOrder} still on order (not arrived). `:''}</div>
+  <h2>Your count</h2>
+  <div class="lineform"><div class="grid2"><label class="field"><span>How many are on the shelf?</span><input id="ct-n" data-ct="counted" inputmode="numeric" value="${esc(CT.counted)}" placeholder="0"></label>
+  <label class="field"><span>Date</span><input type="date" id="ct-date" data-ct="date" value="${esc(CT.date)}"></label></div>
+  <div id="ct-diff">${ctDiff(x)}</div></div>
+  <button class="btn primary block" data-act="ct-save">Save count</button>
+  ${(S.counts||[]).some(c=>c.productId===p.id)?`<h2>Past checks</h2><div class="panel"><div class="lines">${(S.counts||[]).filter(c=>c.productId===p.id).sort(byDateDesc).slice(0,10).map(countRow).join('')}</div></div>`:''}`}
+function ctDiff(x){const has=String(CT.counted).trim()!=='';if(!has)return '<div class="note">Type your count to compare.</div>';const d=num(CT.counted)-x.expect;
+  return `<div class="row">${diffTxt(d)}<span class="note">${d===0?'Your count matches the Dashboard.':d<0?`${-d} fewer than the Dashboard says.`:`${d} more than the Dashboard says.`}</span></div>`}
+function saveCT(update){if(!LOADED.has('counts'))return toast('Still loading — try again in a moment');
+  const p=prod(CT.pid),x=shelf(CT.pid);const raw=String(CT.counted).trim();
+  if(!/^\d+$/.test(raw))return toast('Enter the number you counted');
+  const n=+raw,d=n-x.expect;
+  if(d!==0&&update===undefined){CT.step='ask';return renderCT()}
+  const rec={id:uid(),date:CT.date||today(),productId:p.id,name:label(p),counted:n,expected:x.expect,yours:x.yours,triWaiting:x.tri,diff:d,updated:!!(d&&update),createdAt:Date.now()};
+  if(d&&update){const a={id:uid(),productId:p.id,name:label(p),qty:d,reason:'recount',date:rec.date,note:'Inventory count',createdAt:Date.now()};S.adjustments.push(a);rec.adjId=a.id}
+  S.counts.push(rec);commit();closeSheet();toast(d===0?'Count saved · matches ✓':update?`Count saved · stock updated to ${x.yours+d}`:'Count saved · stock left as is')}
+
 /* ---------- Financials ---------- */
 function vFinancials(){
   const F=finance();
@@ -281,7 +567,7 @@ function vFinancials(){
   return `${banner()}
   <div class="head"><div><h1>Financials</h1><p>Tap any figure to see how it’s worked out.</p></div><span class="cadtag">All amounts in CAD</span></div>
   <button class="netcard ${sign(F.net)}" data-act="explain" data-k="net"><span>Net profit</span><b>${cad(F.net)}</b>
-    <i>${F.revenue?`${pct(F.netMargin)} of paid sales · `:''}paid sales − cost of vials sold − stock used or lost</i></button>
+    <i>${F.revenue?`${pct(F.netMargin)} of paid sales · `:''}paid sales − cost of vials sold${r2(F.labelIncome)?' + labelling':''} − stock used or lost</i></button>
   <div class="kpis k4">
     ${tile('revenue','Revenue',cad(F.revenue),'hl',F.discounts?`after ${cadS(F.discounts)} discounts`:'paid sales')}
     ${tile('cogs','Cost of goods sold',cad(F.cogs),'',`${plural(F.soldPaidUnits,'unit')} sold`)}
@@ -297,6 +583,10 @@ function vFinancials(){
     ${tile('losses','Used or lost',cad(F.lossCost),'',plural(F.personalUnits+F.damagedUnits+F.recountUnits,'unit'))}
     ${tile('margin','Margin',pct(F.margin),'',`net ${pct(F.netMargin)}`)}
   </div>
+  ${r2(F.triRev)||r2(F.labelIncome)||r2(F.triBuy)||F.tri.length?`<div class="kpis k4 two">
+    ${tile('label','Labelling income',cad(F.labelIncome),'',`${plural(F.labelUnits,'vial')} for ${PARTNER}`)}
+    ${tile('trisales',`Sold to ${PARTNER}`,cad(F.triRev),'',plural(sum(F.triSales,l=>l.qty),'vial')+' · in revenue')}
+  </div>`:''}
   ${salesReport(F)}
   ${F.negUnits?`<div class="banner">${plural(F.negUnits,'unit')} more sold or pulled than bought. Check Inventory for items below zero.</div>`:''}
   <h2>Where the money went</h2>
@@ -304,10 +594,12 @@ function vFinancials(){
     <div class="line"><div>Peptides</div><div class="money">${cad(F.cat.peptide)}</div></div>
     <div class="line"><div>BAC water</div><div class="money">${cad(F.cat.bac)}</div></div>
     <div class="line"><div>Supplies & other</div><div class="money">${cad(F.cat.other)}</div></div>
-    <div class="line"><div>Shipping</div><div class="money">${cad(F.shipping)}</div></div>
+    <div class="line"><div>Shipping${F.tri.length?`<small>your share</small>`:''}</div><div class="money">${cad(F.shipping)}</div></div>
+    ${r2(F.triBuy)?`<div class="line"><div>Bought from ${PARTNER}</div><div class="money">${cad(F.triBuy)}</div></div>`:''}
     ${r2(F.pDisc+F.pCred)?`<div class="line"><div>Purchase discounts & credits</div><div class="money credit">−${cad(F.pDisc+F.pCred)}</div></div>`:''}
     <div class="line"><div><b>Total expenses</b></div><div class="money">${cad(F.expenses)}</div></div>
   </div></div>
+  ${F.tri.length?`<div class="note">${PARTNER}’s items and his share of shipping aren’t in your expenses: he pays them back at cost.</div>`:''}
   <h2>By month</h2>
   ${F.months.length?`<button class="panel" data-act="explain" data-k="months" style="text-align:left;font:inherit;color:inherit;cursor:pointer;width:100%">
   <div class="legend" style="margin-bottom:10px;flex-wrap:wrap"><span><i style="background:var(--teal)"></i>Paid sales</span><span><i style="background:var(--navy);opacity:.55"></i>Purchases</span><span>Net profit below each month · tap for details</span></div>
@@ -394,13 +686,13 @@ function explain(k){
   const T={
     net:['Net profit',`Net profit = Paid sales − Cost of the vials sold − Cost of stock used or lost`,
       ln('','Revenue (paid sales, after discounts)',cad(F.revenue))+ln('−','Cost of goods sold',cad(F.cogs))+ln('=','Gross profit',cad(F.gross),1)+
-      ln('−',`Personal use (${plural(F.personalUnits,'unit')})`,cad(F.personalCost))+ln('−',`Damaged / lost (${plural(F.damagedUnits,'unit')})`,cad(F.damagedCost))+ln('−',`Recount corrections (${plural(F.recountUnits,'unit')})`,cad(F.recountCost))+
+      (r2(F.labelIncome)?ln('+',`Labelling for ${PARTNER} (paid orders)`,cad(F.labelIncome)):'')+ln('−',`Personal use (${plural(F.personalUnits,'unit')})`,cad(F.personalCost))+ln('−',`Damaged / lost (${plural(F.damagedUnits,'unit')})`,cad(F.damagedCost))+ln('−',`Recount corrections (${plural(F.recountUnits,'unit')})`,cad(F.recountCost))+
       ln('=','Net profit',cad(F.net),1),
       inex(['Sales you’ve marked paid','The landed cost of every vial sold, shipping included','Stock pulled for personal use, damaged or lost, at its cost'],
         ['Unpaid sales (they’re in Owed to you)','Open orders that haven’t been picked up','Stock still on your shelf: it’s money spent, but not a loss']),
       `<div class="note">Net profit counts a vial’s cost only when it’s sold or used. Cash position shows the money in vs. money out.${F.revenue?` Net profit is ${pct(F.netMargin)} of paid sales.`:''}</div>`],
     revenue:['Revenue',`Revenue = Total of all paid sales, after discounts`,
-      ln('','Paid sales before discounts',cad(F.grossSales))+ln('−','Discounts given',cad(F.discounts))+ln('=',`Revenue (${plural(F.paid.length,'paid sale')})`,cad(F.revenue),1),
+      ln('','Paid sales before discounts',cad(F.grossSales-F.triRev))+ln('−','Discounts given',cad(F.discounts))+(r2(F.triRev)?ln('+',`Sold to ${PARTNER} at the agreed price (paid)`,cad(F.triRev)):'')+ln('=',`Revenue (${plural(F.paid.length,'paid sale')})`,cad(F.revenue),1),
       inex(['Finished sales marked paid','Discounts already taken off'],[`Unpaid sales: ${cad(F.owed)} owed`,`Open orders: ${cad(F.openValue)}`,'Cancelled orders']),
       topRows(F.rows,r=>r.s.revPaid).length?`<h2>Top items by revenue</h2><div class="eq">${topRows(F.rows,r=>r.s.revPaid).map(r=>ln('',`${esc(label(r.p))} · ${r.s.soldPaid} sold`,cad(r.s.revPaid))).join('')}</div>`:''],
     cogs:['Cost of goods sold',`Cost of goods sold = Units sold (paid) × that item’s average cost per unit`,
@@ -417,13 +709,14 @@ function explain(k){
       ln('','Gross profit',cad(F.gross))+ln('÷','Revenue',cad(F.revenue))+ln('=','Gross margin',pct(F.margin),1)+ln('','Net margin (Net profit ÷ Revenue)',pct(F.netMargin)),
       inex(['Paid sales only'],['Unpaid and open orders']),`<div class="note">Margin is the share of each sale you keep after the vial’s cost. Markup compares profit to cost instead.</div>`],
     expenses:['Expenses',`Expenses = Every purchase order, in CAD, including shipping`,
-      ln('','Peptides',cad(F.cat.peptide))+ln('+','BAC water',cad(F.cat.bac))+ln('+','Supplies & other',cad(F.cat.other))+ln('+','Shipping',cad(F.shipping))+(r2(F.pDisc)?ln('−','Purchase discounts',cad(F.pDisc)):'')+(r2(F.pCred)?ln('−','Supplier credits',cad(F.pCred)):'')+ln('=',`Expenses (${plural(S.purchases.length,'order')})`,cad(F.expenses),1),
-      inex([`USD amounts converted at the rate saved on each order (${plural(F.usdOrders,'order')} in USD)`,'CAD purchases like BAC water as paid','Shipping','Discounts and credits taken off'],['Stock added by hand (it has no purchase cost)']),
+      ln('','Peptides',cad(F.cat.peptide))+ln('+','BAC water',cad(F.cat.bac))+ln('+','Supplies & other',cad(F.cat.other))+ln('+',F.tri.length?'Shipping (your share)':'Shipping',cad(F.shipping))+(r2(F.triBuy)?ln('+',`Bought from ${PARTNER}`,cad(F.triBuy)):'')+(r2(F.pDisc)?ln('−','Purchase discounts',cad(F.pDisc)):'')+(r2(F.pCred)?ln('−','Supplier credits',cad(F.pCred)):'')+ln('=',`Expenses (${plural(S.purchases.length,'order')})`,cad(F.expenses),1),
+      inex([`USD amounts converted at the rate saved on each order (${plural(F.usdOrders,'order')} in USD)`,'CAD purchases like BAC water as paid','Shipping','Discounts and credits taken off (all of them stay with you)',...(F.triBuys.length?[`Vials bought from ${PARTNER} at the agreed price`]:[])],['Stock added by hand (it has no purchase cost)',...(F.tri.length?[`${PARTNER}’s items and his share of shipping`]:[])]),
       `<h2>Where that money is now</h2><div class="eq">${ln('','Sold and paid (cost of goods sold)',cad(F.cogs))+ln('+','Sold, waiting for payment',cad(F.unpaidCost))+ln('+','Used or lost',cad(F.lossCost))+ln('+','Still in stock',cad(F.stockValue))+
-      (r2(F.addedValue)?ln('−','Stock added by hand, valued at average cost',cad(F.addedValue)):'')+ln('=','Accounted for',cad(F.cogs+F.unpaidCost+F.lossCost+F.stockValue-F.addedValue),1)}</div>
-      ${Math.abs(r2(F.cogs+F.unpaidCost+F.lossCost+F.stockValue-F.addedValue-F.expenses))>0.01?`<div class="note">The small difference comes from items sold or pulled below zero stock.</div>`:''}`],
+      (r2(F.onOrderCost)?ln('+','On order, not received yet',cad(F.onOrderCost)):'')+(r2(F.lentCost)?ln('+',`Lent to ${PARTNER}`,cad(F.lentCost)):'')+(r2(F.borrowCost)?ln('−',`Borrowed from ${PARTNER}, valued at average cost`,cad(F.borrowCost)):'')+
+      (r2(F.addedValue)?ln('−','Stock added by hand, valued at average cost',cad(F.addedValue)):'')+ln('=','Accounted for',cad(F.cogs+F.unpaidCost+F.lossCost+F.stockValue+F.onOrderCost+F.lentCost-F.borrowCost-F.addedValue),1)}</div>
+      ${Math.abs(r2(F.cogs+F.unpaidCost+F.lossCost+F.stockValue+F.onOrderCost+F.lentCost-F.borrowCost-F.addedValue-F.expenses))>0.01?`<div class="note">The small difference comes from items sold or pulled below zero stock.</div>`:''}`],
     cash:['Cash position',`Cash position = Money in from paid sales − Money spent on purchases`,
-      ln('','Paid sales',cad(F.revenue))+ln('−','All purchases, shipping included',cad(F.expenses))+ln('=','Cash position',cad(F.cash),1),
+      ln('','Paid sales',cad(F.revenue))+(r2(F.labelIncome)?ln('+','Labelling income',cad(F.labelIncome)):'')+ln('−','All purchases, shipping included',cad(F.expenses))+ln('=','Cash position',cad(F.cash),1),
       inex(['Money actually received','Every purchase order'],[`Unpaid sales: ${cad(F.owed)}`,'Open orders']),
       `<div class="note">This isn’t profit. If it’s negative, the money is tied up in stock on your shelf (${cad(F.stockValue)} at cost) and unpaid sales (${cad(F.owed)}).</div>`],
     owed:['Owed to you',`Owed to you = Total of finished sales not yet marked paid`,
@@ -437,6 +730,12 @@ function explain(k){
       ln('',`Personal use · ${plural(F.personalUnits,'unit')}`,cad(F.personalCost))+ln('+',`Damaged / lost · ${plural(F.damagedUnits,'unit')}`,cad(F.damagedCost))+ln('+',`Recount corrections down · ${plural(F.recountUnits,'unit')}`,cad(F.recountCost))+ln('=','Used or lost',cad(F.lossCost),1),
       inex(['Every “pull from stock” for personal use, damage, loss or a recount down'],['Stock added back in','Sales']),
       `<div class="note">This cost is taken off in Net profit.</div>`],
+    label:['Labelling income',`Labelling income = Vials you labelled for ${PARTNER} × the price per vial, on orders he has paid for`,
+      F.tri.filter(x=>x.t.paid&&x.t.labelFee).map(({p,t})=>ln('+',`${esc(fmtDate(p.date))} order · ${t.labelled} vials`,cad(t.labelFee))).join('')+ln('=','Labelling income',cad(F.labelIncome),1),
+      inex(['Labelling on orders marked paid'],['Labelling on orders he hasn’t paid yet','His items and shipping (they’re at cost)']),`<div class="note">It’s added to Net profit and Cash position.</div>`],
+    trisales:[`Sold to ${PARTNER}`,`Sold to ${PARTNER} = Vials he bought from your stock × the price you agreed`,
+      F.triSales.map(l=>ln('+',`${esc(fmtDate(l.date))} · ${num(l.qty)} × ${esc(label(prod(l.productId)))} @ ${cad(l.price)}`,cad(loanAmt(l)))).join('')+ln('=',`Sold to ${PARTNER}`,cad(F.triRev),1)+ln('−','Your cost of those vials',cad(F.triCogs))+ln('=','Profit / loss',cad(F.triRev-F.triCogs),1),
+      inex(['Purchases from your stock marked paid','Counted in Revenue, with their cost in Cost of goods sold'],['Trades (they come back as the same product)','Unpaid ones']),''],
     months:['By month',`Each month: Paid sales (in the month they were paid) − cost of the vials in them − stock used or lost that month = Net profit`,
       F.months.slice(0,12).map(m=>`<div class="ln"><span><b>${fmtMonth(m.k)}</b><br><small class="note">Paid ${cad(m.r)} − cost ${cad(m.c)} − used/lost ${cad(m.l)} · purchases ${cad(m.e)}</small></span><b style="color:${r2(m.n)<0?'var(--bad)':'var(--good)'}">${cad(m.n)}</b></div>`).join(''),
       inex(['Sales by the date they were marked paid','Purchases by order date (shown for reference)'],['Unpaid sales and open orders']),
@@ -449,7 +748,7 @@ function explain(k){
 /* ---------- render & routing ---------- */
 function render(){
   if(!ready()&&!S.dbErr){$('#view').innerHTML=`<div class="empty"><b>Loading your records…</b><p>Getting everything from your Nova database.</p></div>`;renderBadges();return}
-  $('#view').innerHTML=({sales:vSales,unpaid:vUnpaid,inventory:vInventory,financials:vFinancials}[S.tab]||vPurchases)();
+  $('#view').innerHTML=({sales:vSales,unpaid:vUnpaid,inventory:vInventory,tristan:vTristan,count:vCount,financials:vFinancials}[S.tab]||vPurchases)();
   document.querySelectorAll('nav.tabs a').forEach(a=>a.setAttribute('aria-current',a.dataset.tab===S.tab?'page':'false'));
   renderBadges();
   if(!$('#sheet').hidden&&SHEET.refresh)SHEET.refresh();
@@ -459,7 +758,7 @@ function route(){const h=location.hash.slice(1);S.tab=TABS.includes(h)?h:'purcha
 /* ---------- sheet ---------- */
 const SHEET={refresh:null};
 function openSheet(title,fn,opts={}){$('#sheet-title').textContent=title;SHEET.refresh=opts.liveRefresh?fn:null;$('#sheet').hidden=false;document.body.style.overflow='hidden';fn();$('#sheet').scrollTop=0}
-function closeSheet(){$('#sheet').hidden=true;document.body.style.overflow='';SHEET.refresh=null;PF=null;PA=null;SF=null;AF=null;NI=null;IMP=null;RS=null}
+function closeSheet(){$('#sheet').hidden=true;document.body.style.overflow='';SHEET.refresh=null;PF=null;PA=null;SF=null;AF=null;NI=null;IMP=null;RS=null;PR=null;TH=null;LN=null;RT=null;CT=null}
 const body=()=>$('#sheet-body');
 
 function productOptions(sel,{withNew=false,sale=null}={}){
@@ -502,16 +801,25 @@ function saveNewItem(){
 
 /* ---------- purchase form ---------- */
 let PF=null;
-function newLine(pid=''){const p=prod(pid);const c=p?.category||'peptide';return{pid,mode:c==='peptide'?'kit':'single',cur:c==='bac'?'CAD':'USD',qty:'1',cost:''}}
+function newLine(pid=''){const p=prod(pid);const c=p?.category||'peptide';return{pid,mode:c==='peptide'?'kit':'single',cur:c==='bac'?'CAD':'USD',qty:'1',cost:'',for:'me',paid:true,recv:'0'}}
 function calcPF(){
   const fx=num(PF.fx)||0;
   const lines=PF.lines.map(l=>{const q=num(l.qty),c=num(l.cost);const units=Math.round(q*(l.mode==='kit'?KIT:1)*1000)/1000;const cad=q*c*(l.cur==='USD'?fx:1);return{...l,units,cad}});
   const shipCAD=num(PF.ship)*(PF.shipCur==='USD'?fx:1),items=sum(lines,l=>l.cad);
   const d=adjPct(PF),discCAD=items*d/100,credCAD=adjCred(PF,fx),extra=shipCAD-credCAD;
-  lines.forEach(l=>l.landed=l.cad*(1-d/100)+(items?extra*l.cad/items:(lines.length?extra/lines.length:0)));
-  return{lines,shipCAD,items,d,discCAD,credCAD,total:items+shipCAD-discCAD-credCAD};
+  const triItems=sum(lines.filter(l=>l.for==='tristan'&&l.pid),l=>l.cad),own=items-triItems,triShare=items?triItems/items:0,triShip=shipCAD*triShare;
+  if(!triItems)lines.forEach(l=>l.landed=l.cad*(1-d/100)+(items?extra*l.cad/items:(lines.length?extra/lines.length:0)));
+  else lines.forEach(l=>{const sh=items?shipCAD*l.cad/items:0;l.landed=l.for==='tristan'?l.cad+sh:l.cad+sh-(own?(discCAD+credCAD)*l.cad/own:0)});
+  return{lines,shipCAD,items,d,discCAD,credCAD,total:items+shipCAD-discCAD-credCAD,triItems,triShare,triShip,triTotal:triItems+triShip};
 }
-function openPurchase(){PA=null;PF={date:today(),supplier:'',fx:S.fx?String(S.fx.rate):'1.40',lines:[newLine()],ship:'',shipCur:'USD',note:'',disc:'',credits:[]};openSheet('New purchase',renderPF)}
+function openPurchase(id){PA=null;const p=id?S.purchases.find(x=>x.id===id):null;
+  if(!p){PF={date:today(),supplier:'',fx:S.fx?String(S.fx.rate):'1.40',lines:[newLine()],ship:'',shipCur:'USD',note:'',disc:'',credits:[]};return openSheet('New purchase',renderPF)}
+  PF={id:p.id,date:p.date||today(),supplier:p.supplier||'',fx:num(p.fxRate)>0?String(p.fxRate):(S.fx?String(S.fx.rate):'1.40'),
+    lines:(p.items||[]).map(i=>({pid:i.productId,mode:i.mode==='kit'?'kit':'single',cur:i.currency==='CAD'?'CAD':'USD',qty:String(num(i.qty)),cost:String(num(i.unitCost)),for:isTri(i)?'tristan':'me',paid:linePaid(i),recv:String(recvU(i)),orig:i})),
+    ship:num(p.shipping)?String(num(p.shipping)):'',shipCur:p.shippingCurrency==='CAD'?'CAD':'USD',note:p.note||'',
+    disc:pDiscPct(p)?String(pDiscPct(p)):'',credits:pCredits(p).map(c=>({amt:String(c.amount??c.cad),cur:c.currency||'CAD',note:c.note||''}))};
+  if(!PF.lines.length)PF.lines=[newLine()];
+  openSheet('Edit purchase',renderPF)}
 /* discount + credits fields, shared by the purchase form (PF) and the edit sheet (PA) */
 const adjPct=o=>Math.min(100,Math.max(0,num(o.disc)));
 const adjCred=(o,fx)=>sum(o.credits||[],c=>num(c.amt)*(c.cur==='USD'?num(fx):1));
@@ -570,8 +878,14 @@ function renderPF(){
     </div>
     <div class="grid2"><label class="field"><span>Qty (${l.mode==='kit'?'kits':'units'})</span><input id="pf-qty-${i}" data-pfl="qty" data-i="${i}" inputmode="decimal" value="${esc(l.qty)}"></label>
     <label class="field"><span>Cost per ${l.mode==='kit'?'kit':'unit'} (${l.cur})</span><input id="pf-cost-${i}" data-pfl="cost" data-i="${i}" inputmode="decimal" value="${esc(l.cost)}" placeholder="0.00"></label></div>
-    <div class="calc" data-calc="${i}">${calcText(cl,p)}</div></div>`}).join('')}
+    <div class="calc" data-calc="${i}">${calcText(cl,p)}</div>
+    <div class="opts" style="align-items:center"><span class="note" style="font-weight:700">For</span>
+      <div class="seg" role="group" aria-label="Who this item is for">${[['me','Me'],['tristan',PARTNER]].map(([v,lb])=>`<button data-act="pf-set" data-k="for" data-v="${v}" data-i="${i}" aria-pressed="${(l.for||'me')===v}">${lb}</button>`).join('')}</div>
+      <div class="seg" role="group" aria-label="Paid to supplier">${[[true,'Paid'],[false,'Not paid']].map(([v,lb])=>`<button data-act="pf-paid" data-v="${v}" data-i="${i}" aria-pressed="${l.paid!==false===v}">${lb}</button>`).join('')}</div></div>
+    <div class="opts" style="align-items:end"><label class="field" style="flex:1"><span>Received so far (${cl.units?plural(cl.units,unitWord(p))+' ordered':'units'})</span><input id="pf-recv-${i}" data-pfl="recv" data-i="${i}" inputmode="numeric" value="${esc(l.recv??'0')}"></label>
+      <button class="btn sm" data-act="pf-recvall" data-i="${i}">All arrived</button></div></div>`}).join('')}
   <button class="btn" data-act="pf-add">+ Add another item</button>
+  <div class="note">Items only go into your stock once they’re received. ${PARTNER}’s items never go into your stock: he pays full price plus his share of shipping.</div>
   <h2>Shipping</h2>
   <div class="lineform"><div class="opts" style="align-items:end">
     <label class="field" style="flex:1"><span>Shipping cost</span><input id="pf-ship" data-pf="ship" inputmode="decimal" value="${esc(PF.ship)}" placeholder="0.00"></label>
@@ -580,12 +894,15 @@ function renderPF(){
   ${adjFields(PF)}
   <label class="field"><span>Note (optional)</span><input id="pf-note" data-pf="note" value="${esc(PF.note)}"></label>
   <div class="totals" id="pf-totals">${pfTotals(c,usesUSD)}</div>
-  <button class="btn primary block" data-act="pf-save">Save purchase</button>`;
+  <button class="btn primary block" data-act="pf-save">${PF.id?'Save changes':'Save purchase'}</button>`;
 }
-function calcText(cl,p){return `<span>${cl.units?plural(cl.units,unitWord(p)):'—'}${cl.units&&cl.landed?` · ${cad(cl.landed/cl.units)}/${unitWord(p)} landed`:''}</span><b>${cad(cl.cad)}</b>`}
+function calcText(cl,p){return `<span>${cl.units?plural(cl.units,unitWord(p)):'—'}${cl.units&&cl.landed?` · ${cad(cl.landed/cl.units)}/${unitWord(p)} ${cl.for==='tristan'?`for ${PARTNER} with shipping`:'landed'}`:''}</span><b>${cad(cl.cad)}</b>`}
 function pfTotals(c,usesUSD){return `<div class="line"><span>Items</span><b class="money">${cad(c.items)}</b></div>
   <div class="line"><span>Shipping</span><b class="money">${cad(c.shipCAD)}</b></div>${adjLines(c)}
-  <div class="line grand"><span>Total (CAD)</span><span class="money">${cad(c.total)}</span></div>${usesUSD?`<div class="note">USD converted at ${num(PF.fx).toFixed(4)}</div>`:''}`}
+  <div class="line grand"><span>Total (CAD)</span><span class="money">${cad(c.total)}</span></div>
+  ${c.triItems?`<div class="line"><span>${PARTNER} pays · items ${cad(c.triItems)} + ${pct(c.triShare*100)} of shipping ${cad(c.triShip)}</span><b class="money">${cad(c.triTotal)}</b></div>
+  <div class="line"><span><b>Your cost</b></span><b class="money">${cad(c.total-c.triTotal)}</b></div>`:''}
+  ${usesUSD?`<div class="note">USD converted at ${num(PF.fx).toFixed(4)}</div>`:''}`}
 function updatePF(){const c=calcPF();c.lines.forEach((cl,i)=>{const el=document.querySelector(`[data-calc="${i}"]`);if(el)el.innerHTML=calcText(cl,prod(cl.pid))});$('#pf-totals').innerHTML=pfTotals(c,PF.lines.some(l=>l.cur==='USD')||PF.shipCur==='USD')}
 function buildPurchase({date,supplier,note,fx,lines,ship,shipCur,look,adj}){
   // lines: [{pid,mode,cur,qty,cost,units?,lineCAD?,landedCAD?}]
@@ -595,7 +912,8 @@ function buildPurchase({date,supplier,note,fx,lines,ship,shipCur,look,adj}){
   const items=sum(L,l=>l.lineCAD);
   return{date:date||today(),supplier:supplier||'',note:note||'',fxRate:num(fx),
     items:L.map(l=>{const p=(look&&look(l.pid))||prod(l.pid);const landed=l.landedCAD!=null&&l.landedCAD!==''?num(l.landedCAD):l.lineCAD+(items?shipCAD*l.lineCAD/items:(L.length?shipCAD/L.length:0));
-      return{productId:l.pid,name:label(p),category:p?.category||'peptide',mode:l.mode,currency:l.cur,qty:l.q,unitCost:r2(l.c),units:l.units,lineCAD:r2(l.lineCAD),landedCAD:r2(landed)}}),
+      return{productId:l.pid,name:label(p),category:p?.category||'peptide',mode:l.mode,currency:l.cur,qty:l.q,unitCost:r2(l.c),units:l.units,lineCAD:r2(l.lineCAD),landedCAD:r2(landed),
+        ...(l.for==='tristan'?{for:'tristan'}:{}),...(l.recv!=null&&l.recv!==''?{recvUnits:Math.min(l.units,Math.max(0,Math.round(num(l.recv))))}:{}),...(typeof l.paid==='boolean'?{paid:l.paid}:{})}}),
     shipping:r2(num(ship.amt)),shippingCurrency:shipCur,shippingCAD:r2(shipCAD),itemsCAD:r2(items),totalCAD:r2(items+shipCAD),...(adj&&adj.d?{discountPct:adj.d}:{}),...(adj&&adj.credits&&adj.credits.length?{credits:adj.credits}:{}),createdAt:Date.now()};
 }
 function savePF(){
@@ -604,8 +922,28 @@ function savePF(){
   if(lines.some(l=>l.cost===''))return toast('Enter a cost for each item');
   if((lines.some(l=>l.cur==='USD')||(PF.shipCur==='USD'&&c.shipCAD)||PF.credits.some(x=>x.cur==='USD'&&num(x.amt)>0))&&!(num(PF.fx)>0))return toast('Enter the exchange rate');
   if(num(PF.disc)>100||num(PF.disc)<0)return toast('Discount must be between 0 and 100%');
+  if(lines.some(l=>!/^\s*\d+\s*$/.test(String(l.recv??'0'))||num(l.recv)>l.units))return toast('Received must be a whole number, no more than the units ordered');
   const doc=buildPurchase({date:PF.date,supplier:PF.supplier.trim(),note:PF.note.trim(),fx:PF.fx,lines,ship:{amt:PF.ship},shipCur:PF.shipCur,adj:adjSaveData(PF,PF.fx)});
-  S.purchases.push({id:uid(),...doc});commit();toast('Purchase saved');closeSheet();
+  if(!PF.id){S.purchases.push({id:uid(),...doc});commit();toast('Purchase saved');closeSheet();return}
+  const p=S.purchases.find(x=>x.id===PF.id);if(!p)return closeSheet();
+  // Edit: if the money side (items, quantities, costs, currencies, shipping, rate) is unchanged, keep every stored figure exactly as it was
+  // and only change what was edited. Otherwise the order is recalculated like a new one.
+  const sigNew=canon({l:lines.map(l=>[l.pid,l.mode,l.cur,num(l.qty),r2(num(l.cost))]),s:[r2(num(PF.ship)),PF.shipCur],fx:lines.some(l=>l.cur==='USD')||(PF.shipCur==='USD'&&num(PF.ship))?num(PF.fx):null});
+  const old=p.items||[];
+  const sigOld=canon({l:old.map(i=>[i.productId,i.mode==='kit'?'kit':'single',i.currency==='CAD'?'CAD':'USD',num(i.qty),r2(num(i.unitCost))]),s:[r2(num(p.shipping)),p.shippingCurrency==='CAD'?'CAD':'USD'],fx:old.some(i=>i.currency!=='CAD')||(p.shippingCurrency!=='CAD'&&num(p.shipping))?num(p.fxRate):null});
+  const same=sigNew===sigOld&&lines.length===old.length&&lines.every((l,ix)=>l.orig===old[ix]);
+  if(same){
+    lines.forEach((l,ix)=>{const it=old[ix];
+      if(l.for==='tristan')it.for='tristan';else delete it.for;
+      const r=Math.min(lineUnits(it),Math.max(0,Math.round(num(l.recv))));if(r!==recvU(it))it.recvUnits=r;
+      if(l.paid!==linePaid(it))it.paid=l.paid});
+  }else{p.items=doc.items;['shipping','shippingCurrency','shippingCAD','itemsCAD','totalCAD','fxRate'].forEach(k=>p[k]=doc[k])}
+  p.date=doc.date;p.supplier=doc.supplier;p.note=doc.note;
+  const a=adjSaveData(PF,same?p.fxRate:PF.fx);
+  if(a.d){if(a.d!==pDiscPct(p))p.discountPct=a.d}else delete p.discountPct;
+  const credKey=cs=>canon((cs||[]).map(c=>[num(c.amount),c.currency||'CAD',String(c.note||'').trim()]));
+  if(!a.credits.length)delete p.credits;else if(credKey(a.credits)!==credKey(pCredits(p))||!same)p.credits=a.credits;
+  commit();toast('Purchase updated');closeSheet();
 }
 
 /* ---------- sale form ---------- */
@@ -698,6 +1036,8 @@ function renderAF(){
   ${p?(photoOf(p)?`<img class="hero-vial" src="${photoOf(p)}" alt="${esc(label(p))} vial">`:`<div class="hero-vial empty-photo"><span class="cap" style="background:${capColor(p)}"></span><span>No photo yet</span></div>`):''}
   ${p?`<div class="kpis">${kpi('On hand',s.onHand,'hl')}${kpi('Pending',s.pending)}${kpi('Available',s.available)}</div>
   <div class="kpis">${kpi('Avg cost',s.avg?cad(s.avg):'—')}${kpi('Sold',s.sold)}${kpi('Used / lost',s.personal+s.damaged+s.recount)}</div>
+  ${s.onOrder||s.lentOut||s.borrowIn||(triWaitingBy()[p.id]||0)?`<div class="note">${[s.onOrder?`${s.onOrder} on order (not arrived yet)`:'',s.lentOut?`${s.lentOut} lent to ${PARTNER}`:'',s.borrowIn?`${s.borrowIn} borrowed from ${PARTNER} (included in on hand)`:'',triWaitingBy()[p.id]?`${triWaitingBy()[p.id]} of ${PARTNER}’s waiting to hand over (not yours, not counted)`:''].filter(Boolean).join(' · ')}</div>`:''}
+  <button class="btn block" data-act="cnt-open" data-id="${esc(p.id)}">Count this item</button>
   ${holds.length?`<div class="note">Set aside for: ${holds.map(h=>`${esc(h.customer)} (${sum((h.items||[]).filter(i=>i.productId===p.id),i=>i.qty)})`).join(', ')}</div>`:''}`:
   `<label class="field"><span>Item</span><select id="af-pid" data-af="pid">${productOptions(AF.pid)}</select></label>`}
   <h2>${AF.dir==='out'?'Pull from stock':'Add to stock'}</h2>
@@ -718,7 +1058,7 @@ function renderAF(){
     <div class="row"><label class="btn" for="pe-photo">${photoOf(p)?'Change photo':'Add photo'}</label><input id="pe-photo" type="file" accept="image/*" hidden>
     ${S.photos[p.id]?`<button class="btn ghost" data-act="pe-photo-reset">${(window.NOVA_PHOTOS||{})[p.id]?'Use original photo':'Remove photo'}</button>`:''}</div>
     <div class="row" style="justify-content:space-between"><button class="btn" data-act="pe-save">Save details</button>
-    ${s.bought+s.sold+s.adjIn+s.adjOut+s.pending===0?`<button class="btn danger" data-act="del" data-col="products" data-id="${esc(p.id)}">Delete item</button>`:''}</div></div>
+    ${s.bought+s.sold+s.adjIn+s.adjOut+s.pending+s.onOrder+s.lentOut+s.borrowIn===0&&!S.purchases.some(x=>(x.items||[]).some(i=>i.productId===p.id))&&!(S.loans||[]).some(x=>x.productId===p.id)?`<button class="btn danger" data-act="del" data-col="products" data-id="${esc(p.id)}">Delete item</button>`:''}</div></div>
     ${hist.length?`<h2>Adjustments</h2><div class="panel"><div class="lines">${hist.map(adjRow).join('')}</div></div>`:''}`:''}`;
 }
 function saveAF(){
@@ -759,7 +1099,7 @@ function openFx(){
   <div class="backup"><div class="note">Signed in as <b>${esc(window.NovaCloud?.user()?.email||'')}</b>.</div>
   <button class="btn" data-act="signout">Sign out</button></div>
   <h2>Danger zone</h2>
-  <div class="danger-zone"><b>Clear purchases &amp; sales</b><div class="note" style="color:var(--fg)">Erases every purchase, sale and stock adjustment. Your products, prices and photos stay.</div>
+  <div class="danger-zone"><b>Clear purchases &amp; sales</b><div class="note" style="color:var(--fg)">Erases every purchase, sale, stock adjustment, lending record and inventory count. Your products, prices and photos stay.</div>
   <button class="btn outline-red" data-act="clear-1">Clear purchases &amp; sales…</button></div>`});
 }
 function openClear(){
@@ -767,7 +1107,8 @@ function openClear(){
   <div class="warnbox"><b>This will permanently erase:</b><ul>
     <li>${plural(S.purchases.length,'purchase order')}</li>
     <li>${plural(S.sales.length,'sale')}, including open orders and customer history</li>
-    <li>${plural(S.adjustments.length,'stock adjustment')}, including personal use</li></ul>
+    <li>${plural(S.adjustments.length,'stock adjustment')}, including personal use</li>
+    <li>${plural((S.loans||[]).length,'lending record')} with ${PARTNER} and ${plural((S.counts||[]).length,'inventory count')}</li></ul>
     <div>You’ll be back to <b>CA$0 revenue, CA$0 expenses and 0 inventory</b>. This can’t be undone.</div></div>
   <div class="okbox"><b>These stay:</b><ul><li>All ${S.products.length} products, with names, strengths and sale prices</li><li>All vial photos, including ones you added</li><li>Your exchange-rate setting</li></ul></div>
   <h2>Save a copy first</h2>
@@ -778,7 +1119,8 @@ function openClear(){
   <button class="btn ghost block" data-act="close">Cancel</button>`});
 }
 function doClear(){
-  S.purchases=[];S.sales=[];S.adjustments=[];S.cleared=true;commit();closeSheet();toast('Purchases & sales cleared');
+  if(!COLS.every(c=>LOADED.has(c)))return toast('Still loading — try again in a moment');
+  S.purchases=[];S.sales=[];S.adjustments=[];S.loans=[];S.counts=[];S.cleared=true;commit();closeSheet();toast('Purchases & sales cleared');
 }
 
 /* ---------- receipts & order confirmations (JPEG, made on the phone, read-only) ---------- */
@@ -851,10 +1193,69 @@ async function makeDoc(s,kind){
   g2.fillStyle='#fff';g2.fillRect(0,0,W,H2);g2.drawImage(c,0,0,W,Math.min(H,H2-200),0,0,W,Math.min(H,H2-200));
   return footer(g2,W,H2,P,order,{NAVY,TEAL,MUTED,LINE,MF,BF});
 }
+/* Order summary for Tristan: his items at the cost paid, his share of shipping and the labelling */
+async function makeTriDoc(p){
+  const t=triInfo(p);if(!t)throw 0;
+  try{await Promise.all(['800 48px Montserrat','700 24px Montserrat','600 24px Montserrat','400 26px "Plus Jakarta Sans"','600 26px "Plus Jakarta Sans"','700 30px "Plus Jakarta Sans"'].map(f=>document.fonts.load(f)))}catch(e){}
+  const items=t.lines,W=1080,P=64,ROW=128;
+  const H=360+120+56+items.length*ROW+640+60;
+  const c=document.createElement('canvas');c.width=W;c.height=H;const g=c.getContext('2d');
+  const NAVY='#1b2a6b',TEAL='#0f9fb0',INK='#12204a',MUTED='#5d6b86',LINE='#d9e4ec',SOFT='#eef5f9',GOOD='#1a8a5a',BAD='#c23a3a',WARN='#b06d00';
+  const MF='Montserrat, Arial, sans-serif',BF='"Plus Jakarta Sans", Arial, sans-serif',font=(w,px,f=BF)=>g.font=`${w} ${px}px ${f}`;
+  const gr0=g.createLinearGradient(0,0,W,0);gr0.addColorStop(0,NAVY);gr0.addColorStop(1,TEAL);
+  g.fillStyle='#fff';g.fillRect(0,0,W,H);g.fillStyle=gr0;g.fillRect(0,0,W,16);
+  let y=56,lx=P;const hx=await loadImg(window.NOVA_HELIX);
+  if(hx){const h=150,w=hx.width*h/hx.height;g.drawImage(hx,P,y,w,h);lx=P+w+22}
+  g.textBaseline='alphabetic';g.textAlign='left';
+  font(800,46,MF);g.fillStyle=NAVY;g.fillText('NOVA',lx,y+64);const nw=g.measureText('NOVA ').width;g.fillStyle=TEAL;g.fillText('PEPTIDE',lx+nw,y+64);
+  font(600,20,MF);g.fillStyle=MUTED;spaced(g,'RESEARCH',lx+2,y+100,10);
+  font(500,22);g.fillStyle=MUTED;g.fillText(EMAIL,lx,y+140);
+  const hd=t.hand.length?t.hand[t.hand.length-1].date:p.date;
+  g.textAlign='right';font(800,34,MF);g.fillStyle=INK;g.fillText('ORDER SUMMARY',W-P,y+40);
+  font(600,22);g.fillStyle=MUTED;g.fillText('Order #'+docNo(p.id),W-P,y+78);g.fillText(fmtDate(hd),W-P,y+110);
+  g.textAlign='left';
+  y=244;g.fillStyle=NAVY;g.fillRect(P,y,W-2*P,4);g.fillStyle=TEAL;g.fillRect(P,y+4,Math.round((W-2*P)*0.32),4);
+  y+=58;font(700,18,MF);g.fillStyle=MUTED;spaced(g,'ORDER FOR',P,y,3);
+  font(700,34);g.fillStyle=INK;g.fillText(PARTNER,P,y+44);
+  const st=t.paid?[`PAID · ${fmtDate(t.paidDate)}`,GOOD]:['BALANCE DUE',BAD];
+  font(800,22,MF);const pw=g.measureText(st[0]).width+44;g.fillStyle=st[1]+'1f';rrect(g,W-P-pw,y-10,pw,52,26);g.fill();g.fillStyle=st[1];g.textAlign='right';g.fillText(st[0],W-P-22,y+24);g.textAlign='left';
+  y+=92;g.fillStyle=SOFT;rrect(g,P,y,W-2*P,56,12);g.fill();
+  font(700,18,MF);g.fillStyle=MUTED;const cQ=640,cP=820,cT=W-P-20;
+  spaced(g,'ITEM',P+20,y+36,2);g.textAlign='center';g.fillText('QTY',cQ,y+36);g.textAlign='right';g.fillText('COST EACH',cP,y+36);g.fillText('TOTAL',cT,y+36);g.textAlign='left';
+  y+=56;
+  for(const it of items){const pr=prod(it.productId);const ph=await loadImg(photoOf(pr));const px=P+14,py=y+16,ps=96,u=lineUnits(it)||1;
+    g.save();rrect(g,px,py,ps,ps,14);g.clip();g.fillStyle='#fff';g.fillRect(px,py,ps,ps);
+    if(ph){const sd=Math.min(ph.width,ph.height);g.drawImage(ph,(ph.width-sd)/2,(ph.height-sd)/2,sd,sd,px,py,ps,ps)}else{g.fillStyle=SOFT;g.fillRect(px,py,ps,ps);g.fillStyle=CAPS[pr?.cap]||TEAL;g.beginPath();g.arc(px+ps/2,py+ps/2,22,0,7);g.fill()}
+    g.restore();g.strokeStyle=LINE;g.lineWidth=2;rrect(g,px,py,ps,ps,14);g.stroke();
+    const tx=px+ps+22;font(700,28);g.fillStyle=INK;g.fillText(fitText(g,pr?pr.name:lineName(it),cQ-60-tx),tx,y+56);
+    font(500,22);g.fillStyle=MUTED;g.fillText(fitText(g,(pr?.strength?pr.strength+' · ':'')+(it.mode==='kit'?`${num(it.qty)} kit${num(it.qty)==1?'':'s'}`:''),cQ-60-tx),tx,y+90);
+    if(recvU(it)<lineUnits(it)){font(700,20);g.fillStyle=WARN;g.fillText(fitText(g,`${lineUnits(it)-recvU(it)} still to arrive`,cQ-40-tx),tx,y+118)}
+    font(600,28);g.fillStyle=INK;g.textAlign='center';g.fillText(String(lineUnits(it)),cQ,y+66);g.textAlign='right';
+    font(500,26);g.fillStyle=MUTED;g.fillText(cad(num(it.lineCAD)/u),cP,y+66);font(700,28);g.fillStyle=INK;g.fillText(cad(it.lineCAD),cT,y+66);g.textAlign='left';
+    y+=ROW;g.fillStyle=LINE;g.fillRect(P,y-2,W-2*P,2);
+  }
+  y+=36;font(600,24);g.fillStyle=MUTED;g.fillText(plural(t.units,'vial'),P,y+8);
+  font(500,20);g.fillStyle=MUTED;const why=['Products at the price we paid.','Shipping split by your share','of the order.'];why.forEach((s,i)=>g.fillText(s,P,y+48+i*28));
+  const lx2=500,line=(l,v,opt={})=>{font(opt.vw||600,opt.px||26);const vw=g.measureText(v).width,room=W-P-20-vw-18-lx2;
+    let px=opt.px||26;font(opt.w||500,px);while(g.measureText(l).width>room&&px>16){px--;font(opt.w||500,px)}
+    g.fillStyle=opt.c||MUTED;g.fillText(l,lx2,y);g.textAlign='right';font(opt.vw||600,opt.px||26);g.fillStyle=opt.vc||INK;g.fillText(v,W-P-20,y);g.textAlign='left';y+=opt.gap||46};
+  line('Products at cost',cad(t.items));
+  line(`Shipping · ${pct(t.share*100)} of ${cad(p.shippingCAD)}`,cad(t.ship));
+  line(`Labelling · ${t.labelled} vial${t.labelled==1?'':'s'} × ${cad(t.hand.length?num(t.hand[t.hand.length-1].rate??LABEL_RATE):LABEL_RATE)}`,cad(t.labelFee));
+  y+=6;g.fillStyle=INK;g.fillRect(lx2,y-26,W-P-20-lx2,3);y+=22;
+  line('Total (CAD)',cad(t.total),{w:800,vw:800,px:34,c:INK,gap:52});
+  if(!t.paid)line('Balance due',cad(t.total),{c:BAD,vc:BAD,vw:800});
+  font(500,20);g.fillStyle=MUTED;g.fillText('All amounts in Canadian dollars (CAD)',lx2,y);y+=30;
+  const H2=Math.max(y+40,900)+200,c2=document.createElement('canvas');c2.width=W;c2.height=H2;const g2=c2.getContext('2d');
+  g2.fillStyle='#fff';g2.fillRect(0,0,W,H2);g2.drawImage(c,0,0,W,Math.min(H,H2-200),0,0,W,Math.min(H,H2-200));
+  return footer(g2,W,H2,P,'tri',{NAVY,TEAL,MUTED,LINE,MF,BF});
+}
+async function saveTriDoc(id,btn){const p=S.purchases.find(x=>x.id===id);if(!p)return;if(btn)btn.disabled=true;
+  try{const blob=await makeTriDoc(p);showDoc(blob,`Nova-order-summary-${slug(PARTNER)}-${p.date||today()}.jpg`,'tri')}catch(e){toast('Couldn’t make the image — try again')}finally{if(btn)btn.disabled=false}}
 function footer(g,W,H,P,order,{NAVY,TEAL,MUTED,LINE,MF,BF}){
   const font=(w,px,f=BF)=>g.font=`${w} ${px}px ${f}`;
   let y=H-170;g.fillStyle=LINE;g.fillRect(P,y,W-2*P,2);
-  g.textAlign='center';font(700,28);g.fillStyle=NAVY;g.fillText(order?'Thank you for your order.':'Thank you for your business.',W/2,y+54);
+  g.textAlign='center';font(700,28);g.fillStyle=NAVY;g.fillText(order==='tri'?`Thanks, ${PARTNER}.`:order?'Thank you for your order.':'Thank you for your business.',W/2,y+54);
   font(500,22);g.fillStyle=MUTED;g.fillText(`Questions? ${EMAIL}`,W/2,y+92);
   font(600,18,MF);g.fillStyle=MUTED;g.fillText('FOR RESEARCH PURPOSES ONLY · NOT FOR HUMAN USE',W/2,y+128);g.textAlign='left';
   const gr=g.createLinearGradient(0,0,W,0);gr.addColorStop(0,NAVY);gr.addColorStop(1,TEAL);g.fillStyle=gr;g.fillRect(0,H-16,W,16);
@@ -881,14 +1282,14 @@ const canonById=list=>{const m=new Map();(list||[]).forEach(r=>{if(r&&r.id!=null
 async function startRestore(file){
   try{const j=JSON.parse(await file.text());
     if(!Array.isArray(j.products)||!Array.isArray(j.purchases))throw 0;
-    const bad=[];['products','purchases','sales','adjustments'].forEach(c=>(j[c]||[]).forEach(r=>{if(!okId(String(r?.id??'')))bad.push(`${c}: ${r?.id}`)}));
+    const bad=[];['products','purchases','sales','adjustments','loans','counts'].forEach(c=>(j[c]||[]).forEach(r=>{if(!okId(String(r?.id??'')))bad.push(`${c}: ${r?.id}`)}));
     RS={file:file.name,j,bad};openRestore();
   }catch(_){toast('That file isn’t a Nova Tracker backup')}
 }
 function openRestore(){
   const j=RS.j;
   openSheet('Restore backup',()=>{body().innerHTML=`<div class="note">${esc(RS.file)}${j.exportedAt?` · saved ${esc(fmtDate(String(j.exportedAt).slice(0,10)))}`:''}</div>
-  <div class="okbox"><b>This backup has</b><ul><li>${plural(j.purchases.length,'purchase order')}</li><li>${plural((j.sales||[]).length,'sale')}</li><li>${plural((j.adjustments||[]).length,'stock adjustment')}</li><li>${plural(j.products.length,'product')}</li><li>${plural(Object.keys(j.photos||{}).length,'photo')} you added</li></ul></div>
+  <div class="okbox"><b>This backup has</b><ul><li>${plural(j.purchases.length,'purchase order')}</li><li>${plural((j.sales||[]).length,'sale')}</li><li>${plural((j.adjustments||[]).length,'stock adjustment')}</li>${(j.loans||[]).length?`<li>${plural(j.loans.length,'lending record')} with ${PARTNER}</li>`:''}${(j.counts||[]).length?`<li>${plural(j.counts.length,'inventory count')}</li>`:''}<li>${plural(j.products.length,'product')}</li><li>${plural(Object.keys(j.photos||{}).length,'photo')} you added</li></ul></div>
   ${RS.bad.length?`<div class="warnbox"><b>${plural(RS.bad.length,'record')} can’t be stored and will be left out</b><ul class="problems">${RS.bad.slice(0,20).map(x=>`<li>${esc(x)}</li>`).join('')}</ul></div>`:''}
   <div class="warnbox"><b>Replace everything with this backup</b><div>Your purchases, sales, stock adjustments, products and added photos become exactly what’s in this file. Nothing in the file is changed or recalculated.</div>
   ${S.purchases.length+S.sales.length+S.adjustments.length?`<div>This replaces ${plural(S.purchases.length,'purchase')}, ${plural(S.sales.length,'sale')} and ${plural(S.adjustments.length,'adjustment')} already here.</div>`:''}</div>
@@ -896,16 +1297,16 @@ function openRestore(){
   <button class="btn ghost block" data-act="close">Cancel</button>`});
 }
 async function applyRestore(btn){
-  const j=RS.j;btn.disabled=true;btn.textContent='Restoring…';
+  const j=RS.j;if(!COLS.every(c=>LOADED.has(c)))return toast('Still loading — try again in a moment');btn.disabled=true;btn.textContent='Restoring…';
   const keep=r=>r&&okId(String(r.id??''));
-  ['products','purchases','sales','adjustments'].forEach(c=>S[c]=clone((j[c]||[]).filter(keep)).map(r=>(r.id=String(r.id),r)));
+  COLS.forEach(c=>S[c]=clone((j[c]||[]).filter(keep)).map(r=>(r.id=String(r.id),r)));
   S.photos={};Object.entries(j.photos||{}).forEach(([k,v])=>{if(okId(k)&&typeof v==='string')S.photos[k]=v});
   if(j.fx&&num(j.fx.rate)>0)S.fx=clone(j.fx);
   if(j.cleared)S.cleared=true;
   const ok=await commit();
   if(!ok){btn.disabled=false;btn.textContent='Try again';return}
   // verify: what's stored now is identical to the file
-  const diffs=[];['products','purchases','sales','adjustments'].forEach(c=>{const want=canonById((j[c]||[]).filter(keep)),have=new Map([...SYNC[c]]);
+  const diffs=[];COLS.forEach(c=>{const want=canonById((j[c]||[]).filter(keep)),have=new Map([...SYNC[c]]);
     if(want.size!==have.size)diffs.push(`${c}: ${have.size} stored vs ${want.size} in file`);else for(const [id,v] of want)if(have.get(id)!==v){diffs.push(`${c}: ${id} differs`);break}});
   RS.result=diffs;openSheet('Restore backup',()=>{body().innerHTML=(diffs.length?`<div class="warnbox"><b>Restore finished, but check these</b><ul>${diffs.map(d=>`<li>${esc(d)}</li>`).join('')}</ul></div>`
     :`<div class="okbox"><b>Restored and checked</b><div>Every record now matches your backup exactly: ${plural(S.purchases.length,'purchase')}, ${plural(S.sales.length,'sale')}, ${plural(S.adjustments.length,'adjustment')}, ${plural(S.products.length,'product')}.</div></div>`)+`<button class="btn primary block" data-act="close">Done</button>`});
@@ -918,7 +1319,9 @@ function workbook(){
   const purchRows=[];
   [...S.purchases].sort((a,b)=>String(a.date).localeCompare(String(b.date))).forEach(p=>{const items=p.items?.length?p.items:[{}];items.forEach((i,ix)=>{const first=ix===0;
     purchRows.push([p.id,p.date,first?p.supplier||'':'',i.productId||'',lineName(i),CAT_LABEL[prod(i.productId)?.category||i.category]||'',i.mode==='kit'?'Kit':(i.mode?'Single':''),num(i.qty),num(i.units),num(i.unitCost),i.currency||'',num(p.fxRate),num(i.lineCAD),num(i.landedCAD),i.units?r2(num(i.landedCAD)/num(i.units)):'',
-      first?num(p.shipping):'',first?p.shippingCurrency||'':'',first?num(p.shippingCAD):'',first?num(p.totalCAD):'',first?(pDiscPct(p)||''):'',first?(pDiscPct(p)?r2(pDisc(p)):''):'',first?(pCred(p)?r2(pCred(p)):''):'',first?pCredits(p).map(c=>`${num(c.amount)} ${c.currency||'CAD'} – ${c.note||''}`.trim()).join(' | '):'',first?r2(pNet(p)):'',first?p.note||'':''])})});
+      first?num(p.shipping):'',first?p.shippingCurrency||'':'',first?num(p.shippingCAD):'',first?num(p.totalCAD):'',first?(pDiscPct(p)||''):'',first?(pDiscPct(p)?r2(pDisc(p)):''):'',first?(pCred(p)?r2(pCred(p)):''):'',first?pCredits(p).map(c=>`${num(c.amount)} ${c.currency||'CAD'} – ${c.note||''}`.trim()).join(' | '):'',first?r2(pNet(p)):'',first?p.note||'':'',
+      i.productId?(isTri(i)?PARTNER:'Me'):'',i.productId?recvU(i):'',i.productId?(linePaid(i)?'Yes':'No'):'',
+      ...(()=>{const t=first?triInfo(p):null;if(!t)return['','','','','',''];const h=t.hand;return[h.length?h[h.length-1].date:'',t.labelled||'',r2(t.labelFee)||'',r2(t.total),t.paid?'Yes':'No',t.paid?t.paidDate||'':'']})()])})});
   const saleRows=[];
   [...S.sales].sort((a,b)=>String(a.date).localeCompare(String(b.date))).forEach(s=>(s.items||[]).forEach((i,ix)=>{const first=ix===0;
     saleRows.push([s.id,s.date,s.customer,STATUS_LABEL[ST(s)],ST(s)==='completed'?(isPaid(s)?'Yes':'No'):'',isPaid(s)?s.paidDate||s.date||'':'',i.productId,i.name,num(i.qty),num(i.unitPrice),r2(num(i.qty)*num(i.unitPrice)),first?num(s.discountPct):'',first?num(s.discount):'',first?num(s.total):'',first?s.note||'':''])}));
@@ -934,16 +1337,20 @@ function workbook(){
       ['Owed to you',r2(F.owed),'Finished sales not yet paid'],['Open orders',r2(F.openValue),'Not counted anywhere above'],['Stock at cost',r2(F.stockValue),'Units on hand × average cost'],
       [],['Month','','Paid sales / cost of goods / used or lost / NET / purchases'],
       ...F.months.map(m=>[fmtMonth(m.k),r2(m.n),`Paid ${cad(m.r)} · cost ${cad(m.c)} · used/lost ${cad(m.l)} · purchases ${cad(m.e)}`])]},
-    {name:'Purchases',cols:[{h:'Order ID',w:16},{h:'Date',w:12,t:'date'},{h:'Supplier',w:16},{h:'Item ID',w:20},{h:'Item',w:28},{h:'Type',w:16},{h:'Kit or single',w:12},{h:'Qty',w:8,t:'num'},{h:'Units',w:8,t:'num'},{h:'Unit cost',w:11,t:'money'},{h:'Currency',w:9},{h:'Exchange rate',w:12,t:'rate'},{h:'Line cost CAD',w:13,t:'money'},{h:'Landed cost CAD',w:14,t:'money'},{h:'Landed per unit CAD',w:16,t:'money'},{h:'Shipping',w:10,t:'money'},{h:'Shipping currency',w:14},{h:'Shipping CAD',w:12,t:'money'},{h:'Items + shipping CAD',w:16,t:'money'},{h:'Discount %',w:10,t:'num'},{h:'Discount CAD',w:12,t:'money'},{h:'Credits CAD',w:12,t:'money'},{h:'Credit details',w:36},{h:'Order total CAD',w:14,t:'money'},{h:'Note',w:30}],rows:purchRows},
+    {name:'Purchases',cols:[{h:'Order ID',w:16},{h:'Date',w:12,t:'date'},{h:'Supplier',w:16},{h:'Item ID',w:20},{h:'Item',w:28},{h:'Type',w:16},{h:'Kit or single',w:12},{h:'Qty',w:8,t:'num'},{h:'Units',w:8,t:'num'},{h:'Unit cost',w:11,t:'money'},{h:'Currency',w:9},{h:'Exchange rate',w:12,t:'rate'},{h:'Line cost CAD',w:13,t:'money'},{h:'Landed cost CAD',w:14,t:'money'},{h:'Landed per unit CAD',w:16,t:'money'},{h:'Shipping',w:10,t:'money'},{h:'Shipping currency',w:14},{h:'Shipping CAD',w:12,t:'money'},{h:'Items + shipping CAD',w:16,t:'money'},{h:'Discount %',w:10,t:'num'},{h:'Discount CAD',w:12,t:'money'},{h:'Credits CAD',w:12,t:'money'},{h:'Credit details',w:36},{h:'Order total CAD',w:14,t:'money'},{h:'Note',w:30},{h:'For',w:10},{h:'Received units',w:13,t:'num'},{h:'Paid to supplier',w:14},{h:'Tristan handed over',w:16,t:'date'},{h:'Vials labelled',w:13,t:'num'},{h:'Labelling CAD',w:13,t:'money'},{h:'Tristan owes CAD',w:15,t:'money'},{h:'Tristan paid',w:11},{h:'Tristan paid date',w:15,t:'date'}],rows:purchRows},
     {name:'Sales',cols:[{h:'Order ID',w:16},{h:'Date',w:12,t:'date'},{h:'Customer',w:20},{h:'Status',w:11},{h:'Paid',w:7},{h:'Paid date',w:12,t:'date'},{h:'Item ID',w:20},{h:'Item',w:28},{h:'Qty',w:7,t:'num'},{h:'Price each CAD',w:13,t:'money'},{h:'Line subtotal CAD',w:15,t:'money'},{h:'Discount %',w:10,t:'num'},{h:'Discount CAD',w:12,t:'money'},{h:'Order total CAD',w:14,t:'money'},{h:'Note',w:30}],rows:saleRows},
     {name:'Customers',cols:[{h:'Customer',w:24},{h:'Finished sales',w:14,t:'int'},{h:'Paid CAD',w:14,t:'money'},{h:'Owed CAD',w:14,t:'money'},{h:'Open orders',w:12,t:'int'},{h:'Last sale',w:12,t:'date'}],
       rows:cs.map(c=>[c.name,c.sales.filter(s=>ST(s)==='completed').length,r2(c.paid),r2(c.owed),c.sales.filter(s=>ST(s)==='open').length,c.last])},
-    {name:'Inventory',cols:[{h:'Item ID',w:20},{h:'Item',w:28},{h:'Type',w:16},{h:'On hand',w:9,t:'num'},{h:'Pending',w:9,t:'num'},{h:'Available',w:10,t:'num'},{h:'Avg cost CAD',w:13,t:'money'},{h:'Stock value CAD',w:15,t:'money'},{h:'Sale price CAD',w:14,t:'money'}],
-      rows:sortedProducts().map(p=>{const s=F.st.get(p.id);return[p.id,label(p),CAT_LABEL[p.category]||'',s.onHand,s.pending,s.available,r2(s.avg),r2(Math.max(0,s.onHand)*s.avg),num(p.price)]})},
+    {name:'Inventory',cols:[{h:'Item ID',w:20},{h:'Item',w:28},{h:'Type',w:16},{h:'On hand',w:9,t:'num'},{h:'Pending',w:9,t:'num'},{h:'Available',w:10,t:'num'},{h:'Avg cost CAD',w:13,t:'money'},{h:'Stock value CAD',w:15,t:'money'},{h:'Sale price CAD',w:14,t:'money'},{h:'On order',w:9,t:'num'},{h:'Lent to Tristan',w:14,t:'num'},{h:'Borrowed from Tristan',w:18,t:'num'}],
+      rows:sortedProducts().map(p=>{const s=F.st.get(p.id);return[p.id,label(p),CAT_LABEL[p.category]||'',s.onHand,s.pending,s.available,r2(s.avg),r2(Math.max(0,s.onHand)*s.avg),num(p.price),s.onOrder,s.lentOut,s.borrowIn]})},
     {name:'Stock adjustments',cols:[{h:'ID',w:16},{h:'Date',w:12,t:'date'},{h:'Item ID',w:20},{h:'Item',w:28},{h:'Qty (+ in / − out)',w:16,t:'num'},{h:'Reason',w:20},{h:'Note',w:30}],
       rows:[...S.adjustments].sort((a,b)=>String(a.date).localeCompare(String(b.date))).map(a=>[a.id,a.date,a.productId,a.name||label(prod(a.productId)),num(a.qty),REASONS[a.reason]||a.reason,a.note||''])},
     {name:'Products',cols:[{h:'Item ID',w:20},{h:'Name',w:24},{h:'Strength',w:14},{h:'Type',w:16},{h:'Sale price CAD',w:14,t:'money'}],
-      rows:sortedProducts().map(p=>[p.id,p.name,p.strength||'',CAT_LABEL[p.category]||'Peptide',num(p.price)])}
+      rows:sortedProducts().map(p=>[p.id,p.name,p.strength||'',CAT_LABEL[p.category]||'Peptide',num(p.price)])},
+    {name:'Tristan lending',cols:[{h:'ID',w:16},{h:'Date',w:12,t:'date'},{h:'Direction',w:26},{h:'Item ID',w:20},{h:'Item',w:28},{h:'Qty',w:7,t:'num'},{h:'Type',w:10},{h:'Price each CAD',w:13,t:'money'},{h:'Total CAD',w:12,t:'money'},{h:'Returned',w:10,t:'num'},{h:'Last returned',w:13,t:'date'},{h:'Paid',w:7},{h:'Paid date',w:12,t:'date'},{h:'Note',w:30}],
+      rows:[...(S.loans||[])].sort((a,b)=>String(a.date).localeCompare(String(b.date))).map(l=>{const rs=l.returns||[];return[l.id,l.date,DIR_LABEL[l.dir]||l.dir,l.productId,l.name||label(prod(l.productId)),num(l.qty),l.kind==='buy'?'Purchase':'Trade',l.kind==='buy'?num(l.price):'',l.kind==='buy'?r2(loanAmt(l)):'',l.kind==='buy'?'':loanRet(l),rs.length?rs[rs.length-1].date:'',l.kind==='buy'?(l.paid?'Yes':'No'):'',l.kind==='buy'&&l.paid?l.paidDate||'':'',l.note||'']})},
+    {name:'Inventory counts',cols:[{h:'ID',w:16},{h:'Date',w:12,t:'date'},{h:'Item ID',w:20},{h:'Item',w:28},{h:'Counted',w:9,t:'num'},{h:'Dashboard said',w:14,t:'num'},{h:'Tristan waiting',w:14,t:'num'},{h:'Difference',w:11,t:'num'},{h:'Stock updated',w:13}],
+      rows:[...(S.counts||[])].sort((a,b)=>String(a.date).localeCompare(String(b.date))).map(c=>[c.id,c.date,c.productId,c.name||label(prod(c.productId)),num(c.counted),num(c.expected),num(c.triWaiting),num(c.diff),c.updated?'Yes':'No'])}
   ];
 }
 async function exportExcel(){let blob;try{blob=NovaXLSX.write(workbook())}catch(e){return toast('Couldn’t create the Excel file')}await saveBlob(blob,'nova-tracker-'+today()+'.xlsx')}
@@ -968,7 +1375,7 @@ const isNum=v=>v!==''&&v!=null&&Number.isFinite(Number(v));
 const catFrom=v=>{const s=String(v||'').toLowerCase();return s.includes('bac')?'bac':(s.includes('non')||s.includes('suppl')||s.includes('other'))?'other':'peptide'};
 function parseWorkbook(sheets){
   const find=n=>{const k=Object.keys(sheets).find(x=>x.toLowerCase().trim()===n.toLowerCase());return k?sheets[k]:null};
-  const P=[],problems=[],out={products:[],purchases:[],sales:[],adjustments:[]};
+  const P=[],problems=[],out={products:[],purchases:[],sales:[],adjustments:[],loans:null,counts:null};
   const prob=(sheet,row,msg)=>problems.push({sheet,row,msg});
   const known=new Map(S.products.map(p=>[p.id,{...p}]));
   const byLabel=()=>{const m=new Map();known.forEach(p=>m.set(label(p).toLowerCase(),p.id));return m};
@@ -988,12 +1395,19 @@ function parseWorkbook(sheets){
       const qty=pick(o,'Qty');if(!isNum(qty)){bad=true;return prob('Purchases',o._row,'Qty isn’t a number')}
       const curr=String(pick(o,'Currency')||'USD').toUpperCase().includes('CAD')?'CAD':'USD';
       lines.push({pid,mode:String(pick(o,'Kit or single')).toLowerCase().startsWith('k')?'kit':'single',cur:curr,qty:num(qty),cost:num(pick(o,'Unit cost')),
-        units:isNum(pick(o,'Units'))?num(pick(o,'Units')):null,lineCAD:isNum(pick(o,'Line cost CAD'))?num(pick(o,'Line cost CAD')):null,landedCAD:isNum(pick(o,'Landed cost CAD'))?num(pick(o,'Landed cost CAD')):null})});
+        units:isNum(pick(o,'Units'))?num(pick(o,'Units')):null,lineCAD:isNum(pick(o,'Line cost CAD'))?num(pick(o,'Line cost CAD')):null,landedCAD:isNum(pick(o,'Landed cost CAD'))?num(pick(o,'Landed cost CAD')):null,
+        for:/trist/i.test(String(pick(o,'For')))?'tristan':'me',recvX:isNum(pick(o,'Received units'))?num(pick(o,'Received units')):null,paid:/^(n|no|false|0)$/i.test(String(pick(o,'Paid to supplier')).trim())?false:undefined})});
     if(bad)return prob('Purchases',f._row,`Order ${k.startsWith('row')?'':k+' '}skipped because of the problem(s) above`);
     const shipCur=String(pick(f,'Shipping currency')||'USD').toUpperCase().includes('CAD')?'CAD':'USD';
     const credits=String(pick(f,'Credit details')||'').split('|').map(x=>x.trim()).filter(Boolean).map(x=>{const m=x.match(/^([\d.,]+)\s*(USD|CAD)?\s*[–-]?\s*(.*)$/i);if(!m)return null;const amt=num(String(m[1]).replace(/,/g,'')),cu=(m[2]||'CAD').toUpperCase();return{amt,cur:cu,note:m[3]||''}}).filter(c=>c&&c.amt>0);
     if(!credits.length&&isNum(pick(f,'Credits CAD'))&&num(pick(f,'Credits CAD'))>0)credits.push({amt:num(pick(f,'Credits CAD')),cur:'CAD',note:''});
     const doc=buildPurchase({adj:adjSaveData({disc:pick(f,'Discount %'),credits},fx),look:id=>known.get(id),date,supplier:String(pick(f,'Supplier')),note:String(pick(f,'Note')),fx,lines,ship:{amt:pick(f,'Shipping'),cad:isNum(pick(f,'Shipping CAD'))?num(pick(f,'Shipping CAD')):null},shipCur});
+    // only store received / paid when they differ from the default (fully received, paid)
+    doc.items.forEach((it,ix)=>{const rx=lines[ix]&&lines[ix].recvX;if(rx!=null&&rx<num(it.units))it.recvUnits=Math.max(0,Math.round(rx))});
+    const tl=doc.items.filter(isTri);
+    if(tl.length&&(pick(f,'Tristan handed over')||/^(y|yes)$/i.test(String(pick(f,'Tristan paid')).trim()))){const hd=toISO(pick(f,'Tristan handed over'));const lab=Math.round(num(pick(f,'Vials labelled'))),fee=num(pick(f,'Labelling CAD'));
+      const units={};tl.forEach(i=>{const r=recvU(i);if(r>0)units[i.productId]=(units[i.productId]||0)+r});
+      doc.tri={handed:hd?[{date:hd,units,labelled:lab,rate:lab?r2(fee/lab):LABEL_RATE}]:[],paid:/^(y|yes)$/i.test(String(pick(f,'Tristan paid')).trim()),paidDate:toISO(pick(f,'Tristan paid date'))||null}}
     out.purchases.push({id:k.startsWith('row')?uid():k,...doc})});
   // sales
   const sg=new Map();
@@ -1015,6 +1429,15 @@ function parseWorkbook(sheets){
     const q=pick(o,'Qty (+ in / − out)','Qty');if(!isNum(q)||!num(q))return prob('Stock adjustments',o._row,'Qty must be a number like 2 or -2');
     const rs=String(pick(o,'Reason')).toLowerCase().trim();const reason=RMAP[rs]||(REASONS[rs]?rs:(num(q)<0?(rs.includes('pers')?'personal':rs.includes('dam')||rs.includes('lost')?'damaged':'recount'):'added'));
     out.adjustments.push({id:String(pick(o,'ID')).trim()||uid(),productId:pid,name:label(known.get(pid)),qty:num(q),reason,date,note:String(pick(o,'Note')),createdAt:Date.now()})});
+  // Tristan lending and inventory counts (v4.5). Left alone if the workbook has no such sheet.
+  if(find('Tristan lending')){out.loans=[];sheetObjects(find('Tristan lending')).forEach(o=>{const pid=resolve(o,'Tristan lending');if(!pid)return;const date=toISO(pick(o,'Date'));if(!date)return prob('Tristan lending',o._row,'Missing date');
+    const q=num(pick(o,'Qty'));if(!(q>0))return prob('Tristan lending',o._row,'Qty must be above 0');const buy=/purch|buy/i.test(String(pick(o,'Type')));
+    const l={id:String(pick(o,'ID')).trim()||uid(),dir:/borrowed from tristan|^i /i.test(String(pick(o,'Direction')))?'in':'out',productId:pid,name:label(known.get(pid)),qty:q,kind:buy?'buy':'trade',date,note:String(pick(o,'Note')),createdAt:Date.now()};
+    if(buy){l.price=r2(num(pick(o,'Price each CAD')));l.paid=/^(y|yes)$/i.test(String(pick(o,'Paid')).trim());l.paidDate=l.paid?(toISO(pick(o,'Paid date'))||date):null}
+    else{const r=Math.min(q,num(pick(o,'Returned')));l.returns=r>0?[{date:toISO(pick(o,'Last returned'))||date,qty:r}]:[]}
+    out.loans.push(l)})}
+  if(find('Inventory counts')){out.counts=[];sheetObjects(find('Inventory counts')).forEach(o=>{const pid=resolve(o,'Inventory counts');if(!pid)return;const date=toISO(pick(o,'Date'));if(!date)return prob('Inventory counts',o._row,'Missing date');
+    out.counts.push({id:String(pick(o,'ID')).trim()||uid(),date,productId:pid,name:label(known.get(pid)),counted:num(pick(o,'Counted')),expected:num(pick(o,'Dashboard said')),triWaiting:num(pick(o,'Tristan waiting')),diff:num(pick(o,'Difference')),updated:/^(y|yes)$/i.test(String(pick(o,'Stock updated')).trim()),createdAt:Date.now()})})}
   if(!find('Purchases')&&!find('Sales')&&!find('Products'))problems.unshift({sheet:'—',row:'',msg:'This workbook doesn’t have Purchases, Sales or Products sheets. Export from the app first to see the layout.'});
   return{...out,problems};
 }
@@ -1025,7 +1448,7 @@ async function startImportExcel(file){
 function openImport(){
   openSheet('Import from Excel',()=>{const I=IMP;const nothing=!I.purchases.length&&!I.sales.length&&!I.adjustments.length&&!I.products.length;
   body().innerHTML=`<div class="note">${esc(I.file)}</div>
-  <div class="okbox"><b>Found in the file</b><ul><li>${plural(I.purchases.length,'purchase order')}</li><li>${plural(I.sales.length,'sale')} (${I.sales.filter(s=>s.status==='open').length} open, ${I.sales.filter(s=>s.status==='completed'&&!isPaid(s)).length} unpaid)</li><li>${plural(I.adjustments.length,'stock adjustment')}</li><li>${plural(I.products.length,'product')}</li></ul></div>
+  <div class="okbox"><b>Found in the file</b><ul><li>${plural(I.purchases.length,'purchase order')}</li><li>${plural(I.sales.length,'sale')} (${I.sales.filter(s=>s.status==='open').length} open, ${I.sales.filter(s=>s.status==='completed'&&!isPaid(s)).length} unpaid)</li><li>${plural(I.adjustments.length,'stock adjustment')}</li>${I.loans?`<li>${plural(I.loans.length,'lending record')} with ${PARTNER}</li>`:''}${I.counts?`<li>${plural(I.counts.length,'inventory count')}</li>`:''}<li>${plural(I.products.length,'product')}</li></ul></div>
   ${I.problems.length?`<div class="warnbox"><b>${plural(I.problems.length,'problem')} found — those rows will be skipped</b><ul class="problems">${I.problems.slice(0,80).map(p=>`<li>${esc(p.sheet)}${p.row?` · row ${p.row}`:''}: ${esc(p.msg)}</li>`).join('')}</ul></div>`:''}
   <h2>How to import</h2>
   <label class="radio"><input type="radio" name="impmode" value="replace" ${I.mode==='replace'?'checked':''}><span><b>Replace everything</b><small>Your purchases, sales and adjustments become exactly what’s in this file. Best for restoring a backup.</small></span></label>
@@ -1038,11 +1461,13 @@ function applyImport(){
   const I=IMP;if(!I)return;
   I.products.forEach(p=>{const i=S.products.findIndex(x=>x.id===p.id);if(i>=0)S.products[i]={...S.products[i],...p};else S.products.push(p)});
   let added={p:0,s:0,a:0},skipped=0;
-  if(I.mode==='replace'){S.purchases=I.purchases;S.sales=I.sales;S.adjustments=I.adjustments;added={p:I.purchases.length,s:I.sales.length,a:I.adjustments.length}}
+  if(I.mode==='replace'){S.purchases=I.purchases;S.sales=I.sales;S.adjustments=I.adjustments;if(I.loans&&LOADED.has('loans'))S.loans=I.loans;if(I.counts&&LOADED.has('counts'))S.counts=I.counts;added={p:I.purchases.length,s:I.sales.length,a:I.adjustments.length}}
   else{const has=(c,id)=>S[c].some(x=>x.id===id);
     I.purchases.forEach(x=>{if(has('purchases',x.id))skipped++;else{S.purchases.push(x);added.p++}});
     I.sales.forEach(x=>{if(has('sales',x.id))skipped++;else{S.sales.push(x);added.s++}});
-    I.adjustments.forEach(x=>{if(has('adjustments',x.id))skipped++;else{S.adjustments.push(x);added.a++}})}
+    I.adjustments.forEach(x=>{if(has('adjustments',x.id))skipped++;else{S.adjustments.push(x);added.a++}});
+    if(LOADED.has('loans'))(I.loans||[]).forEach(x=>{if(has('loans',x.id))skipped++;else S.loans.push(x)});
+    if(LOADED.has('counts'))(I.counts||[]).forEach(x=>{if(has('counts',x.id))skipped++;else S.counts.push(x)})}
   commit();closeSheet();toast(`Imported ${added.p} purchases, ${added.s} sales, ${added.a} adjustments${skipped?` · ${skipped} already there`:''}`);
 }
 
@@ -1081,6 +1506,38 @@ document.addEventListener('click',e=>{
     case 'pf-set':PF.lines[i][b.dataset.k]=b.dataset.v;renderPF();break;
     case 'pf-shipcur':PF.shipCur=b.dataset.v;renderPF();break;
     case 'pf-save':savePF();break;
+    case 'pf-paid':PF.lines[i].paid=b.dataset.v==='true';renderPF();break;
+    case 'pf-recvall':{const cl=calcPF().lines[i];PF.lines[i].recv=String(cl.units||0);renderPF();break}
+    case 'edit-purchase':openPurchase(b.dataset.id);break;
+    case 'pr-open':openRecv(b.dataset.id);break;
+    case 'pr-all1':{const p=S.purchases.find(x=>x.id===PR.id);PR.lines[i].recv=String(lineUnits(p.items[i]));renderPR();break}
+    case 'pr-none1':PR.lines[i].recv='0';renderPR();break;
+    case 'pr-allin':{const p=S.purchases.find(x=>x.id===PR.id);PR.lines.forEach((l,ix)=>l.recv=String(lineUnits(p.items[ix])));renderPR();break}
+    case 'pr-allpaid':PR.lines.forEach(l=>l.paid=true);renderPR();break;
+    case 'pr-paid':PR.lines[i].paid=b.dataset.v==='true';renderPR();break;
+    case 'pr-save':savePR();break;
+    case 'th-open':openHand(b.dataset.id);break;
+    case 'th-save':saveTH();break;
+    case 'th-paid-yes':setTriPaid(TH.id,true);TH.step='done';renderTH();break;
+    case 'th-paid-no':TH.step='done';renderTH();break;
+    case 'th-undo':{if(!armed(b,'Tap again to undo the hand-over'))return;const p=S.purchases.find(x=>x.id===b.dataset.id);if(p&&p.tri&&(p.tri.handed||[]).length){p.tri.handed=p.tri.handed.slice(0,-1);commit();toast('Last hand-over undone')}break}
+    case 'tri-pay':setTriPaid(b.dataset.id,true);toast(`Marked paid · ${cad(triInfo(S.purchases.find(x=>x.id===b.dataset.id)).total)}`);break;
+    case 'tri-unpay':{if(!armed(b,'Tap again'))return;setTriPaid(b.dataset.id,false);toast('Marked unpaid');break}
+    case 'tri-doc':saveTriDoc(b.dataset.id,b);break;
+    case 'loan-new':if(!LOADED.has('loans'))return toast('Still loading — try again in a moment');openLoan(b.dataset.dir);break;
+    case 'loan-edit':openLoan(null,b.dataset.id);break;
+    case 'ln-set':LN[b.dataset.k]=b.dataset.v;renderLN();break;
+    case 'ln-paid':LN.paid=b.dataset.v==='true';renderLN();break;
+    case 'ln-save':saveLN();break;
+    case 'loan-pay':{const l=(S.loans||[]).find(x=>x.id===b.dataset.id);if(l){l.paid=true;l.paidDate=today();commit();toast(`Marked paid · ${cad(loanAmt(l))}`)}break}
+    case 'loan-unpay':{if(!armed(b,'Tap again'))return;const l=(S.loans||[]).find(x=>x.id===b.dataset.id);if(l){l.paid=false;l.paidDate=null;commit();toast('Marked unpaid')}break}
+    case 'ret-open':openRet(b.dataset.id);break;
+    case 'rt-save':saveRT();break;
+    case 'cnt-open':openCount(b.dataset.id);break;
+    case 'ct-save':saveCT();break;
+    case 'ct-yes':saveCT(true);break;
+    case 'ct-no':saveCT(false);break;
+    case 'ct-back':CT.step='count';renderCT();break;
     case 'pa-open':openPurchAdj(b.dataset.id);break;
     case 'pa-save':savePA();break;
     case 'adj-cadd':{const o=adjObj();if(o){o.credits.push({amt:'',cur:o===PF?(PF.lines.some(l=>l.cur==='USD')?'USD':'CAD'):'USD',note:''});PA?renderPA():renderPF();const el=$('#adj-amt-'+(o.credits.length-1));el&&el.focus()}break}
@@ -1114,6 +1571,13 @@ document.addEventListener('input',e=>{
   const t=e.target,d=t.dataset;
   if(t.id==='salesQ'){S.salesQ=t.value;$('#sales-list').innerHTML=salesList();return}
   if(t.id==='invQ'){S.invQ=t.value;$('#inv-list').innerHTML=invList();return}
+  if(t.id==='cntQ'){S.cntQ=t.value;const q=t.value.trim().toLowerCase();$('#cnt-list').innerHTML=cntList(sortedProducts().filter(p=>!q||label(p).toLowerCase().includes(q)));return}
+  if(PR&&d.prl){PR.lines[+d.i][d.prl]=t.value;return}
+  if(TH&&d.thu){TH.units[d.thu]=t.value;const el=$('#th-totals');if(el)el.innerHTML=thTotals(thCalc());return}
+  if(TH&&d.th){TH[d.th]=t.value;const el=$('#th-totals');if(el)el.innerHTML=thTotals(thCalc());return}
+  if(LN&&d.ln&&d.ln!=='pid'){LN[d.ln]=t.value;const el=$('#ln-totals');if(el)el.innerHTML=lnTotals();return}
+  if(RT&&d.rt){RT[d.rt]=t.value;return}
+  if(CT&&d.ct){CT[d.ct]=t.value;if(d.ct==='counted'){const el=$('#ct-diff');if(el)el.innerHTML=ctDiff(shelf(CT.pid))}return}
   if(t.id==='clear-confirm'){$('#clear-go').disabled=t.value.trim().toUpperCase()!=='DELETE';return}
   if(d.ni&&NI){NI[d.ni]=t.value;return}
   if(d.adj&&adjObj()){adjObj()[d.adj]=t.value;PA?updatePA():updatePF();return}
@@ -1128,7 +1592,8 @@ document.addEventListener('input',e=>{
 document.addEventListener('change',async e=>{
   const t=e.target,d=t.dataset;
   if(t.name==='impmode'&&IMP){IMP.mode=t.value;return}
-  if(PF&&d.pfl==='pid'){const i=+d.i;if(t.value==='__new'){NI={line:i,name:'',strength:'',category:'peptide',price:'',photo:null};renderPF();return}PF.lines[i]=Object.assign(newLine(t.value),{qty:PF.lines[i].qty,cost:PF.lines[i].cost});renderPF();return}
+  if(PF&&d.pfl==='pid'){const i=+d.i;if(t.value==='__new'){NI={line:i,name:'',strength:'',category:'peptide',price:'',photo:null};renderPF();return}const o=PF.lines[i];PF.lines[i]=Object.assign(newLine(t.value),{qty:o.qty,cost:o.cost,for:o.for||'me',paid:o.paid!==false,recv:o.recv??'0'});renderPF();return}
+  if(LN&&d.ln==='pid'){LN.pid=t.value;renderLN();return}
   if(SF&&d.sf==='pick'){SF.pick=t.value;const p=prod(t.value);SF.price=p&&num(p.price)?String(p.price):'';renderSF();return}
   if(AF&&d.af==='pid'){AF.pid=t.value;AF.edit=null;renderAF();return}
   if(AF&&d.af==='reason'){AF.reason=t.value;return}
@@ -1146,14 +1611,17 @@ window.addEventListener('hashchange',route);
 /* ---------- storage: your Firebase database (Firestore, via cloud.js) ----------
    Rules (Conan, 2026-10-29): opening the app never writes anything. Records are saved exactly as entered;
    a save writes only the records that changed. Nothing is migrated, topped up or "fixed" on load. */
-const COLS=['products','purchases','sales','adjustments'];
+const COLS=['products','purchases','sales','adjustments','loans','counts'];
+/* The app is ready once the original four collections and photos are in. loans and counts (v4.5) load alongside;
+   a collection is only ever saved after it has loaded, so nothing can be overwritten by an empty list. */
+const CORE=['products','purchases','sales','adjustments'];
 let DB=null,DL=null;
-const SYNC={products:new Map(),purchases:new Map(),sales:new Map(),adjustments:new Map(),photos:new Map(),fx:null,meta:null};
+const SYNC={products:new Map(),purchases:new Map(),sales:new Map(),adjustments:new Map(),loans:new Map(),counts:new Map(),photos:new Map(),fx:null,meta:null};
 const LOADED=new Set();
 const canon=v=>JSON.stringify(v,(k,x)=>x&&typeof x==='object'&&!Array.isArray(x)?Object.keys(x).sort().reduce((o,kk)=>(o[kk]=x[kk],o),{}):x);
 const clone=v=>JSON.parse(JSON.stringify(v));
 const okId=id=>typeof id==='string'&&/^[A-Za-z0-9_\-.~:@+]{1,200}$/.test(id)&&id!=='.'&&id!=='..';
-const ready=()=>COLS.every(c=>LOADED.has(c))&&LOADED.has('photos');
+const ready=()=>CORE.every(c=>LOADED.has(c))&&LOADED.has('photos');
 let writing=0,writeErr=false;
 async function pool(jobs,onStep){let i=0,done=0;const N=Math.min(4,jobs.length);
   await Promise.all(Array.from({length:N},async()=>{while(i<jobs.length){const j=jobs[i++];let tries=0;
@@ -1165,7 +1633,7 @@ async function commit(){
   if(!DB){toast('Sign in to save changes');return false}
   if(!ready()){toast('Still loading your records — try again in a moment');return false}
   const jobs=[];
-  for(const c of COLS){const cur=new Map();
+  for(const c of COLS){if(!LOADED.has(c))continue;const cur=new Map();
     for(const r of S[c]){if(!okId(r.id))r.id=uid();const j=canon(r);cur.set(r.id,j);if(SYNC[c].get(r.id)!==j){const body=clone(r);jobs.push(()=>DB.doc(c+'/'+r.id).set(body));SYNC[c].set(r.id,j)}}
     for(const id of [...SYNC[c].keys()])if(!cur.has(id)){jobs.push(()=>DB.doc(c+'/'+id).delete());SYNC[c].delete(id)}}
   const pc=new Map(Object.entries(S.photos));
@@ -1197,7 +1665,7 @@ let DOCF=null;
 function showDoc(blob,name,kind){
   if(DOCF?.url)URL.revokeObjectURL(DOCF.url);DOCF={blob,name,url:URL.createObjectURL(blob)};
   const canShare=!!(navigator.canShare&&navigator.canShare({files:[new File([blob],name,{type:'image/jpeg'})]}));
-  openSheet(kind==='order'?'Order confirmation':'Receipt',()=>{body().innerHTML=`<img src="${DOCF.url}" alt="${esc(name)}" style="width:100%;border-radius:12px;border:1px solid var(--line);margin-bottom:12px">
+  openSheet(kind==='order'?'Order confirmation':kind==='tri'?'Order summary':'Receipt',()=>{body().innerHTML=`<img src="${DOCF.url}" alt="${esc(name)}" style="width:100%;border-radius:12px;border:1px solid var(--line);margin-bottom:12px">
     ${canShare?`<button class="btn primary block" data-act="doc-share">Share (text, WhatsApp, email…)</button>`:''}
     <button class="btn ${canShare?'ghost':'primary'} block" data-act="doc-dl">Download JPEG</button>`});
 }
@@ -1215,7 +1683,7 @@ function showFile(blob,name){
     :`<div class="banner">Couldn’t download ${esc(name)} here. Try again from Chrome.</div>`});
 }
 function exportBackup(){
-  return saveBlob(new Blob([JSON.stringify({version:3,exportedAt:new Date().toISOString(),cleared:S.cleared,products:S.products,purchases:S.purchases,sales:S.sales,adjustments:S.adjustments,fx:S.fx,photos:S.photos},null,1)],{type:'application/json'}),'nova-dashboard-backup-'+today()+'.json');
+  return saveBlob(new Blob([JSON.stringify({version:3,exportedAt:new Date().toISOString(),cleared:S.cleared,products:S.products,purchases:S.purchases,sales:S.sales,adjustments:S.adjustments,loans:S.loans,counts:S.counts,fx:S.fx,photos:S.photos},null,1)],{type:'application/json'}),'nova-dashboard-backup-'+today()+'.json');
 }
 let FX_STORED=null,FX_LIVE=null;
 /* Use the rate he saved himself today; otherwise the live rate. The live rate is never written. */
