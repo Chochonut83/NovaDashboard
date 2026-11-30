@@ -4,7 +4,7 @@
 const KIT=10;
 const APP_SCHEMA=3;
 const CAPS={red:'#c8202a',purple:'#7a3fc4',silver:'#a9b0b8',gold:'#d49a1c',teal:'#16968a',yellow:'#e6c619',blue:'#3a8fd6',green:'#2e9d3c',pink:'#d6458a',orange:'#e26a12',amber:'#c97b17'};
-const S={photos:{},products:[],purchases:[],sales:[],adjustments:[],loans:[],counts:[],fx:null,tab:'purchases',salesQ:'',invQ:'',invF:'all',cntQ:'',rep:{g:(()=>{try{return localStorage.getItem('nova-rep-g')||'month'}catch(_){return 'month'}})(),sel:null},saveErr:false,cleared:false,schema:APP_SCHEMA};
+const S={photos:{},products:[],purchases:[],sales:[],adjustments:[],loans:[],counts:[],moves:[],locations:[],fx:null,tab:'purchases',salesQ:'',invQ:'',invF:'all',cntQ:'',invLoc:(()=>{try{return localStorage.getItem('nova-inv-loc')||'all'}catch(_){return 'all'}})(),cntLoc:(()=>{try{return localStorage.getItem('nova-cnt-loc')||'home'}catch(_){return 'home'}})(),rep:{g:(()=>{try{return localStorage.getItem('nova-rep-g')||'month'}catch(_){return 'month'}})(),sel:null},saveErr:false,cleared:false,schema:APP_SCHEMA};
 const TABS=['purchases','sales','unpaid','inventory','tristan','count','financials'];
 const PARTNER='Tristan',LABEL_RATE=1.25;
 
@@ -74,6 +74,21 @@ const lineLandedC=(i,p)=>{if(!pHasTri(p))return lineLanded(i,p);const own=pItems
 const loanRet=l=>sum(l.returns||[],r=>r.qty);
 const loanLeft=l=>l.kind==='buy'?0:Math.max(0,num(l.qty)-loanRet(l));
 const loanAmt=l=>num(l.qty)*num(l.price);
+/* v4.7: stock locations. 'home' is the main location: purchases always arrive there, and every record saved before v4.7
+   (no `loc` field) reads as Home. Until Conan edits his locations, the list below is used in code and nothing is written. */
+const MAIN_LOC='home';
+const DEF_LOCS=[{id:'home',name:'Home',order:0},{id:'office',name:'Office',order:1}];
+const locs=()=>[...((S.locations||[]).length?S.locations:DEF_LOCS)].sort((a,b)=>num(a.order)-num(b.order)||String(a.name).localeCompare(String(b.name)));
+const locIds=()=>locs().map(l=>l.id);
+const locOf=r=>r&&r.loc?r.loc:MAIN_LOC;
+const locName=id=>{const l=locs().find(x=>x.id===(id||MAIN_LOC));return l?l.name:(id===MAIN_LOC?'Home':'Removed location')};
+const multiLoc=()=>locs().length>1;
+const okLoc=id=>locIds().includes(id);
+const memLoc=(k,d=MAIN_LOC)=>{try{const v=localStorage.getItem(k);return v&&okLoc(v)?v:d}catch(_){return d}};
+const keepLoc=(k,v)=>{try{localStorage.setItem(k,v)}catch(_){}};
+const atL=(s,l)=>num(s.at[l]);
+const freeL=(s,l)=>num(s.at[l])-num(s.pendAt[l]);
+const locSeg=(act,cur,extra='')=>`<div class="seg locseg" role="group" aria-label="Location" style="display:grid;grid-template-columns:repeat(${Math.min(locs().length,3)},1fr)">${locs().map(l=>`<button data-act="${act}" data-v="${esc(l.id)}" ${extra} aria-pressed="${cur===l.id}">${esc(l.name)}</button>`).join('')}</div>`;
 const capColor=p=>CAPS[p?.cap]||p?.cap||'var(--teal)';
 const CAT_ORDER={peptide:0,bac:1,other:2};
 const CAT_LABEL={peptide:'Peptide',bac:'BAC water',other:'Non-peptide item'};
@@ -89,19 +104,24 @@ const itemsSummary=s=>(s.items||[]).map(i=>`${i.qty} × ${i.name}`).join(', ');
 /* ---------- stock & money ---------- */
 function stats(excludeSaleId){
   const m={};
-  const blank=()=>({bought:0,cost:0,sold:0,soldPaid:0,revPaid:0,adjIn:0,adjOut:0,personal:0,damaged:0,recount:0,pending:0,onOrder:0,orderCost:0,lentOut:0,borrowIn:0,triSold:0,triSoldPaid:0,triRev:0,triBought:0});
+  const blank=()=>({at:{},pendAt:{},bought:0,cost:0,sold:0,soldPaid:0,revPaid:0,adjIn:0,adjOut:0,personal:0,damaged:0,recount:0,pending:0,onOrder:0,orderCost:0,lentOut:0,borrowIn:0,triSold:0,triSoldPaid:0,triRev:0,triBought:0});
   const g=id=>m[id]||(m[id]=blank());
   // Only received units count as stock. Tristan's lines are never Conan's stock.
   S.purchases.forEach(p=>(p.items||[]).forEach(it=>{if(isTri(it))return;const s=g(it.productId),u=lineUnits(it),r=recvU(it),c=lineLandedC(it,p);
-    if(r>=u){s.bought+=u;s.cost+=c}else{s.bought+=r;s.cost+=u?c*r/u:0;s.onOrder+=u-r;s.orderCost+=u?c*(u-r)/u:0}}));
-  (S.loans||[]).forEach(l=>{const s=g(l.productId),q=num(l.qty);
+    if(r>=u){s.bought+=u;s.cost+=c}else{s.bought+=r;s.cost+=u?c*r/u:0;s.onOrder+=u-r;s.orderCost+=u?c*(u-r)/u:0}
+    s.at[MAIN_LOC]=num(s.at[MAIN_LOC])+r}));
+  const add=(s,l,q)=>{s.at[l]=num(s.at[l])+q};
+  (S.loans||[]).forEach(l=>{const s=g(l.productId),q=num(l.qty),lc=locOf(l);
+    add(s,lc,l.dir==='out'?-(l.kind==='buy'?q:loanLeft(l)):(l.kind==='buy'?q:loanLeft(l)));
     if(l.dir==='out'){if(l.kind==='buy'){s.sold+=q;s.triSold+=q;if(l.paid){s.soldPaid+=q;s.revPaid+=loanAmt(l);s.triSoldPaid+=q;s.triRev+=loanAmt(l)}}else s.lentOut+=loanLeft(l)}
     else{if(l.kind==='buy'){s.bought+=q;s.cost+=loanAmt(l);s.triBought+=q}else s.borrowIn+=loanLeft(l)}});
   S.sales.forEach(sa=>{const st=ST(sa);if(st==='cancelled')return;const f=1-num(sa.discountPct)/100;
+    const lc=locOf(sa);
     (sa.items||[]).forEach(it=>{const s=g(it.productId),q=num(it.qty);
-      if(st==='open'){if(sa.id!==excludeSaleId)s.pending+=q}
-      else{s.sold+=q;if(isPaid(sa)){s.soldPaid+=q;s.revPaid+=q*num(it.unitPrice)*f}}})});
-  S.adjustments.forEach(a=>{const s=g(a.productId),q=num(a.qty);if(q>=0)s.adjIn+=q;else{s.adjOut+=-q;s[a.reason==='personal'?'personal':a.reason==='damaged'?'damaged':'recount']+=-q}});
+      if(st==='open'){if(sa.id!==excludeSaleId){s.pending+=q;s.pendAt[lc]=num(s.pendAt[lc])+q}}
+      else{s.sold+=q;add(s,lc,-q);if(isPaid(sa)){s.soldPaid+=q;s.revPaid+=q*num(it.unitPrice)*f}}})});
+  S.adjustments.forEach(a=>{const s=g(a.productId),q=num(a.qty);add(s,locOf(a),q);if(q>=0)s.adjIn+=q;else{s.adjOut+=-q;s[a.reason==='personal'?'personal':a.reason==='damaged'?'damaged':'recount']+=-q}});
+  (S.moves||[]).forEach(m=>(m.items||[]).forEach(it=>{const s=g(it.productId),q=num(it.qty);add(s,m.from||MAIN_LOC,-q);add(s,m.to||MAIN_LOC,q)}));
   const fin=s=>{s.avg=s.bought?s.cost/s.bought:0;s.onHand=s.bought+s.adjIn-s.adjOut-s.sold-s.lentOut+s.borrowIn;s.available=s.onHand-s.pending;return s};
   Object.values(m).forEach(fin);
   Object.defineProperty(m,'get',{value:id=>m[id]||fin(blank()),enumerable:false});
@@ -109,14 +129,17 @@ function stats(excludeSaleId){
 }
 const status=n=>n<0?['out',`Short ${-n}`]:n===0?['out','Out']:n<=3?['low','Low']:['ok','In stock'];
 /* What a sale needs that isn't physically on hand. First come, first served: only stock on the shelf counts, other open orders don't hold it back. */
-function shortages(lines,saleId){const st=stats(saleId),need={};lines.forEach(l=>{if(num(l.qty)>0)need[l.pid]=(need[l.pid]||0)+num(l.qty)});
-  return Object.entries(need).map(([pid,q])=>({pid,need:q,onHand:Math.max(0,st.get(pid).onHand),short:Math.max(0,q-Math.max(0,st.get(pid).onHand))})).filter(x=>x.short>0)}
+/* v4.7: a sale takes its stock from one location, so only what's on hand there counts. */
+const saleLoc=(saleId,loc)=>loc||locOf(S.sales.find(x=>x.id===saleId));
+function shortages(lines,saleId,loc){const st=stats(saleId),need={},lc=saleLoc(saleId,loc);lines.forEach(l=>{if(num(l.qty)>0)need[l.pid]=(need[l.pid]||0)+num(l.qty)});
+  return Object.entries(need).map(([pid,q])=>{const oh=Math.max(0,atL(st.get(pid),lc));return{pid,need:q,onHand:oh,short:Math.max(0,q-oh)}}).filter(x=>x.short>0)}
 const saleLines=s=>(s.items||[]).map(i=>({pid:i.productId,qty:i.qty}));
 const shortText=list=>list.map(x=>`${x.short} × ${label(prod(x.pid))}`).join(', ');
 /* Other open orders that would be left short if this sale took its stock now */
-function knockOn(lines,saleId){const st=stats(saleId),need={};lines.forEach(l=>{if(num(l.qty)>0)need[l.pid]=(need[l.pid]||0)+num(l.qty)});const out=[];
-  S.sales.filter(s=>ST(s)==='open'&&s.id!==saleId).forEach(o=>{(o.items||[]).forEach(i=>{if(!need[i.productId])return;const left=st.get(i.productId).onHand-need[i.productId];
-    const others=sum(S.sales.filter(x=>ST(x)==='open'&&x.id!==saleId).flatMap(x=>x.items||[]).filter(y=>y.productId===i.productId),y=>y.qty);
+function knockOn(lines,saleId,loc){const st=stats(saleId),need={},lc=saleLoc(saleId,loc);lines.forEach(l=>{if(num(l.qty)>0)need[l.pid]=(need[l.pid]||0)+num(l.qty)});const out=[];
+  const opens=S.sales.filter(s=>ST(s)==='open'&&s.id!==saleId&&locOf(s)===lc);
+  opens.forEach(o=>{(o.items||[]).forEach(i=>{if(!need[i.productId])return;const left=atL(st.get(i.productId),lc)-need[i.productId];
+    const others=sum(opens.flatMap(x=>x.items||[]).filter(y=>y.productId===i.productId),y=>y.qty);
     if(left<others&&!out.some(z=>z.cust===o.customer&&z.pid===i.productId))out.push({cust:o.customer,pid:i.productId,short:Math.min(num(i.qty),others-Math.max(0,left))})})});return out}
 
 function finance(){
@@ -276,7 +299,7 @@ function cardOpen(s){
   const units=sum(s.items||[],i=>i.qty);
   const sh=shortages(saleLines(s),s.id);
   return `<div class="order-wrap ${sh.length?'waiting':''}"><button class="order" data-act="edit-order" data-id="${esc(s.id)}"><div class="avatar">${esc(initials(s.customer))}</div>
-    <div class="sum-main"><b>${esc(s.customer)}</b><small>${esc(fmtDate(s.date))} · ${esc(itemsSummary(s))}</small>
+    <div class="sum-main"><b>${esc(s.customer)}</b><small>${esc(fmtDate(s.date))} · ${esc(itemsSummary(s))}${multiLoc()?` · from ${esc(locName(locOf(s)))}`:''}</small>
     <small>${sh.length?`<span class="pill unpaid">Waiting on stock</span> short ${esc(shortText(sh))}`:'<span class="pill paid">Ready for pickup</span>'}</small></div>
     <div class="sum-amt">${cad(s.total)}<small>${plural(units,'item')}</small></div>${chev}</button>
     <div class="order-acts"><button class="btn sm" data-act="doc" data-kind="order" data-id="${esc(s.id)}">Order confirmation (JPEG)</button></div></div>`;
@@ -289,7 +312,7 @@ function saleRow(s){
   if(st==='completed')actions+=`<button class="btn sm" data-act="doc" data-kind="receipt" data-id="${esc(s.id)}">Receipt (JPEG)</button>`;
   return `<div class="sale"><div class="sale-h"><span>${esc(fmtDate(s.date))} ${salePill(s)}</span><span class="money">${cad(s.total)}</span></div>
     <div class="sale-items">${(s.items||[]).map(i=>`${i.qty} × ${esc(i.name)} @ ${cad(i.unitPrice)}`).join('<br>')}</div>
-    <div class="sub"><span>${num(s.discountPct)?`${num(s.discountPct)}% off · saved ${cad(s.discount)}`:'No discount'}${s.note?' · '+esc(s.note):''}</span>
+    <div class="sub"><span>${num(s.discountPct)?`${num(s.discountPct)}% off · saved ${cad(s.discount)}`:'No discount'}${multiLoc()&&ST(s)!=='cancelled'?` · from ${esc(locName(locOf(s)))}`:''}${s.note?' · '+esc(s.note):''}</span>
     <label>Date <input class="dateedit" type="date" data-editdate="sales" data-id="${esc(s.id)}" value="${esc(s.date)}"></label></div>
     <div class="sale-actions">${actions}<span style="flex:1"></span><button class="btn danger sm" data-act="del" data-col="sales" data-id="${esc(s.id)}">Delete</button></div></div>`;
 }
@@ -318,42 +341,132 @@ function vUnpaid(){
 }
 
 /* ---------- Inventory ---------- */
+/* v4.7: which location the Inventory tab shows ('all' = every location added up) */
+const invLoc=()=>S.invLoc!=='all'&&okLoc(S.invLoc)&&multiLoc()?S.invLoc:'all';
+const invNums=(s,L)=>L==='all'?{on:s.onHand,pend:s.pending,av:s.available}:{on:atL(s,L),pend:num(s.pendAt[L]),av:freeL(s,L)};
 function vInventory(){
-  const F=finance();
-  const lowN=sortedProducts().filter(p=>{const s=F.st.get(p.id);return s.bought+s.adjIn>0&&s.available<=3}).length;
+  const F=finance(),L=invLoc();
+  const lowN=sortedProducts().filter(p=>{const s=F.st.get(p.id);return s.bought+s.adjIn>0&&invNums(s,L).av<=3}).length;
+  const unitsL=L==='all'?F.unitsOnHand:sum(sortedProducts(),p=>Math.max(0,atL(F.st.get(p.id),L))),pendL=L==='all'?F.pendingUnits:sum(sortedProducts(),p=>num(F.st.get(p.id).pendAt[L]));
+  const valL=L==='all'?F.stockValue:sum(sortedProducts(),p=>{const s=F.st.get(p.id);return Math.max(0,atL(s,L))*s.avg});
   return `${banner()}
-  <div class="head"><div><h1>Inventory</h1><p>Stock on hand. Items in open orders show as pending until pickup.</p></div>
-  <div class="row"><button class="btn" data-act="add-item">+ Item</button><button class="btn primary" data-act="adjust">Adjust stock</button></div></div>
-  <div class="kpis">${kpi('Units on hand',F.unitsOnHand,'hl')}${kpi('Pending',F.pendingUnits,'',F.pendingUnits?'in open orders':'')}${kpi('Value at cost',cad(F.stockValue))}</div>
+  <div class="head"><div><h1>Inventory</h1><p>Stock on hand. Items in open orders show as pending until pickup.${multiLoc()?' New purchases arrive at '+esc(locName(MAIN_LOC))+'.':''}</p></div>
+  <div class="row"><button class="btn" data-act="add-item">+ Item</button>${multiLoc()?`<button class="btn" data-act="mv-open">Move stock</button>`:''}<button class="btn primary" data-act="adjust">Adjust stock</button></div></div>
+  ${multiLoc()?`<div class="chips" role="group" aria-label="Location">${[['all','All locations'],...locs().map(l=>[l.id,l.name])].map(([k,l])=>`<button class="chip" data-act="inv-loc" data-v="${esc(k)}" aria-pressed="${L===k}">${esc(l)}</button>`).join('')}<button class="chip" data-act="loc-open" style="border-style:dashed">Edit locations</button></div>`
+    :`<div class="chips"><button class="chip" data-act="loc-open" style="border-style:dashed">+ Add a location</button></div>`}
+  <div class="kpis">${kpi(L==='all'?'Units on hand':`At ${esc(locName(L))}`,unitsL,'hl')}${kpi('Pending',pendL,'',pendL?'in open orders':'')}${kpi('Value at cost',cad(valL))}</div>
   <div class="toolbar"><input class="search" id="invQ" type="search" placeholder="Search items" value="${esc(S.invQ)}" aria-label="Search items">
   <div class="chips">${[['all','All'],['stock','In stock'],['low','Low / out'],['pending','Pending'],['short','Short / to order']].map(([k,l])=>`<button class="chip" data-act="invF" data-v="${k}" aria-pressed="${S.invF===k}">${l}</button>`).join('')}</div></div>
   <div class="inv" id="inv-list">${invList()}</div>
-  ${lowN?`<div class="note">${plural(lowN,'item')} low or out of available stock.</div>`:''}
+  ${lowN?`<div class="note">${plural(lowN,'item')} low or out of available stock${L==='all'?'':` at ${esc(locName(L))}`}.</div>`:''}
+  ${moveLog()}
   ${adjLog()}`;
 }
 function invList(){
-  const st=stats(),q=S.invQ.trim().toLowerCase();
+  const st=stats(),q=S.invQ.trim().toLowerCase(),L=invLoc(),N=p=>invNums(st.get(p.id),L);
   let ps=sortedProducts().filter(p=>!q||label(p).toLowerCase().includes(q));
-  if(S.invF==='stock')ps=ps.filter(p=>st.get(p.id).available>0);
-  if(S.invF==='low')ps=ps.filter(p=>st.get(p.id).available<=3);
-  if(S.invF==='pending')ps=ps.filter(p=>st.get(p.id).pending>0);
-  if(S.invF==='short')ps=ps.filter(p=>st.get(p.id).available<0);
+  if(S.invF==='stock')ps=ps.filter(p=>N(p).av>0);
+  if(S.invF==='low')ps=ps.filter(p=>N(p).av<=3);
+  if(S.invF==='pending')ps=ps.filter(p=>N(p).pend>0);
+  if(S.invF==='short')ps=ps.filter(p=>N(p).av<0);
+  // A single location lists only what's there (or set aside there); the rest are a tap away under All locations.
+  let hid=0;if(L!=='all'){const n0=ps.length;ps=ps.filter(p=>{const n=N(p);return n.on!==0||n.pend>0});hid=n0-ps.length}
+  const hidNote=hid?`<div class="note">${plural(hid,'item')} with none at ${esc(locName(L))} not listed. Tap All locations to see everything.</div>`:'';
+  if(!ps.length&&hid)return empty(`Nothing at ${esc(locName(L))} yet`,'Use Move stock to bring items here.');
   if(!ps.length)return S.products.length?empty('Nothing matches','Clear the search or filter.'):empty('No items yet','Add an item, or log a purchase and your stock appears here.');
   let last=null;
   return ps.map(p=>{
-    const s=st.get(p.id),[k,l]=status(s.available),never=s.bought+s.adjIn+s.borrowIn===0;
+    const s=st.get(p.id),n=N(p),[k,l]=status(n.av),never=s.bought+s.adjIn+s.borrowIn===0;
+    const split=multiLoc()&&L==='all'&&locs().some(x=>x.id!==MAIN_LOC&&atL(s,x.id))?locs().map(x=>`${esc(x.name)} ${atL(s,x.id)}`).join(' · '):'';
+    const elsewhere=L!=='all'?locs().filter(x=>x.id!==L&&atL(s,x.id)).map(x=>`${atL(s,x.id)} at ${esc(x.name)}`).join(', '):'';
     let h='';if(p.category!==last){last=p.category;h=`<h2>${p.category==='peptide'?'Peptides':p.category==='bac'?'Bacteriostatic water':'Supplies & other'}</h2>`}
     return h+`<button class="item" data-act="product" data-id="${esc(p.id)}">${photoOf(p)?`<img class="thumb" src="${photoOf(p)}" alt="">`:`<span class="cap" style="background:${capColor(p)}"></span>`}
       <div class="sum-main"><b>${esc(p.name)} <span style="color:var(--muted);font-weight:500">${esc(p.strength||'')}</span></b>
-      <small>${s.avg?`${cad(s.avg)} cost`:'No cost yet'} · ${num(p.price)?`sells ${cad(p.price)}`:'no sale price'}${s.personal?` · ${s.personal} personal`:''}${s.onOrder?` · <b style="color:var(--warn)">${s.onOrder} on order</b>`:''}${s.lentOut?` · ${s.lentOut} lent to ${PARTNER}`:''}${s.borrowIn?` · ${s.borrowIn} borrowed from ${PARTNER}`:''}</small></div>
-      <div class="stock"><b>${s.onHand}</b>${never?(s.onOrder?'<span class="pill open">On order</span>':'<span class="pill neu">Not bought</span>'):`<span class="pill ${k}">${l}</span>`}${s.pending?`<span class="pend" style="${s.available<0?'color:var(--bad)':''}">${s.pending} pending · ${s.available<0?`short ${-s.available}`:`${s.available} free`}</span>`:''}</div></button>`}).join('');
+      <small>${s.avg?`${cad(s.avg)} cost`:'No cost yet'} · ${num(p.price)?`sells ${cad(p.price)}`:'no sale price'}${s.personal&&L==='all'?` · ${s.personal} personal`:''}${s.onOrder&&(L==='all'||L===MAIN_LOC)?` · <b style="color:var(--warn)">${s.onOrder} on order</b>`:''}${s.lentOut&&L==='all'?` · ${s.lentOut} lent to ${PARTNER}`:''}${s.borrowIn&&L==='all'?` · ${s.borrowIn} borrowed from ${PARTNER}`:''}${split?`<br><b style="color:var(--fg);font-weight:600">${split}</b>`:''}${elsewhere?`<br>${elsewhere}`:''}</small></div>
+      <div class="stock"><b>${n.on}</b>${never?(s.onOrder?'<span class="pill open">On order</span>':'<span class="pill neu">Not bought</span>'):`<span class="pill ${k}">${l}</span>`}${n.pend?`<span class="pend" style="${n.av<0?'color:var(--bad)':''}">${n.pend} pending · ${n.av<0?`short ${-n.av}`:`${n.av} free`}</span>`:''}</div></button>`}).join('')+hidNote;
 }
+function moveLog(){
+  const a=[...(S.moves||[])].sort(byDateDesc).slice(0,12);
+  if(!a.length)return'';
+  return `<h2>Recent stock moves</h2><div class="card"><div class="detail" style="border:0;background:var(--surface)"><div class="lines">${a.map(moveRow).join('')}</div></div></div>`;
+}
+const moveRow=m=>`<div class="line"><div>${esc(locName(m.from))} → ${esc(locName(m.to))}<small>${esc(fmtDate(m.date))} · ${(m.items||[]).map(i=>`${num(i.qty)} × ${esc(i.name||label(prod(i.productId)))}`).join(', ')}${m.note?' · '+esc(m.note):''}</small></div>
+  <div class="row" style="flex-wrap:nowrap"><b class="money">${sum(m.items||[],i=>i.qty)}</b><button class="btn danger sm" data-act="del" data-col="moves" data-id="${esc(m.id)}">Undo</button></div></div>`;
+
+/* ---------- v4.7: move stock between locations ---------- */
+let MV=null;
+function openMove(pid=''){if(!LOADED.has('moves')||!LOADED.has('locations'))return toast('Still loading — try again in a moment');
+  const L=locIds(),from=okLoc(S.invLoc)?S.invLoc:MAIN_LOC,to=L.find(x=>x!==from)||MAIN_LOC;AF=null;
+  MV={from,to,date:today(),note:'',pick:pid||'',qty:'1',lines:[]};openSheet('Move stock',renderMV)}
+const mvNeed=(pid,skip=-1)=>sum(MV.lines.filter((l,i)=>l.pid===pid&&i!==skip),l=>l.qty);
+function renderMV(){const st=stats(),pp=prod(MV.pick),s=pp?st.get(pp.id):null,have=s?atL(s,MV.from)-mvNeed(pp.id):0;
+  body().innerHTML=`
+  <div class="field"><span>From</span>${locSeg('mv-from',MV.from)}</div>
+  <div class="field"><span>To</span>${locSeg('mv-to',MV.to)}</div>
+  <h2>Items to move</h2>
+  <div class="lineform">
+    <div class="pick-row">${photoOf(pp)?`<img class="thumb" src="${photoOf(pp)}" alt="">`:''}<select class="inp" id="mv-pick" data-mv="pick" aria-label="Item">${mvOptions(st)}</select></div>
+    <div class="grid2"><label class="field"><span>Qty (${unitWord(pp)}s)</span><input id="mv-qty" data-mv="qty" inputmode="numeric" value="${esc(MV.qty)}"></label>
+    <div class="field"><span>&nbsp;</span><button class="btn" data-act="mv-max" ${pp&&have>0?'':'disabled'}>All ${pp&&have>0?have:''}</button></div></div>
+    ${pp?`<div class="${num(MV.qty)>have?'warn':'note'}">${Math.max(0,have)} at ${esc(locName(MV.from))}${MV.lines.some(l=>l.pid===pp.id)?' after the ones already added':''}${num(s.pendAt[MV.from])?` · ${num(s.pendAt[MV.from])} set aside there for open orders`:''}</div>`:''}
+    <button class="btn teal" data-act="mv-add" ${MV.pick?'':'disabled'}>Add</button>
+  </div>
+  <div class="panel">${MV.lines.length?MV.lines.map((l,i)=>`<div class="cart-line" style="grid-template-columns:minmax(0,1fr) 80px 36px"><div class="cart-name">${photoOf(prod(l.pid))?`<img class="thumb sm" src="${photoOf(prod(l.pid))}" alt="">`:''}<div><b>${esc(label(prod(l.pid)))}</b><small>${atL(st.get(l.pid),MV.from)} at ${esc(locName(MV.from))}</small></div></div>
+    <input class="inp" id="mv-lq-${i}" data-mvl="qty" data-i="${i}" inputmode="numeric" value="${esc(l.qty)}" aria-label="Quantity">
+    <button class="x" data-act="mv-rm" data-i="${i}" aria-label="Remove">×</button></div>`).join(''):`<div class="note">No items yet. Pick an item above and tap Add. You can move several at once.</div>`}</div>
+  <div class="grid2"><label class="field"><span>Date</span><input type="date" id="mv-date" data-mv="date" value="${esc(MV.date)}"></label>
+  <label class="field"><span>Note (optional)</span><input id="mv-note" data-mv="note" value="${esc(MV.note)}"></label></div>
+  <div class="note">Moving stock doesn’t change any money figures. It only changes where the vials are.</div>
+  <button class="btn primary block" data-act="mv-save">${MV.lines.length?`Move ${plural(sum(MV.lines,l=>l.qty),'item')} to ${esc(locName(MV.to))}`:'Move'}</button>`}
+function mvOptions(st){const groups={peptide:'Peptides',bac:'BAC water',other:'Supplies & other'};let h=`<option value="">Choose an item…</option>`;
+  for(const c of ['peptide','bac','other']){const ps=sortedProducts().filter(p=>(p.category||'peptide')===c);if(!ps.length)continue;
+    h+=`<optgroup label="${groups[c]}">${ps.map(p=>`<option value="${esc(p.id)}" ${p.id===MV.pick?'selected':''}>${esc(label(p))} — ${Math.max(0,atL(st.get(p.id),MV.from)-mvNeed(p.id))} at ${esc(locName(MV.from))}</option>`).join('')}</optgroup>`}
+  return h}
+function saveMV(){if(!LOADED.has('moves'))return toast('Still loading — try again in a moment');
+  if(MV.from===MV.to)return toast('Pick two different locations');
+  const lines=MV.lines.filter(l=>num(l.qty)>0);if(!lines.length)return toast(MV.pick?'Tap Add to put the item on the list':'Add at least one item');
+  if(lines.some(l=>Math.round(num(l.qty))!==num(l.qty)))return toast('Use whole numbers');
+  const st=stats(),need={};lines.forEach(l=>need[l.pid]=(need[l.pid]||0)+num(l.qty));
+  const over=Object.entries(need).filter(([pid,q])=>q>atL(st.get(pid),MV.from));
+  if(over.length)return toast(`Not enough at ${locName(MV.from)}: ${over.map(([pid])=>`${label(prod(pid))} has ${Math.max(0,atL(st.get(pid),MV.from))}`).join(', ')}`);
+  const items=Object.entries(need).map(([pid,q])=>({productId:pid,name:label(prod(pid)),qty:q}));
+  S.moves.push({id:uid(),date:MV.date||today(),from:MV.from,to:MV.to,items,note:MV.note.trim(),createdAt:Date.now()});
+  const n=sum(items,i=>i.qty),to=locName(MV.to);commit();closeSheet();toast(`Moved ${plural(n,'item')} to ${to}`)}
+
+/* ---------- v4.7: add / rename / remove locations ---------- */
+let LC=null;
+/* The first time a location is edited, the built-in list (Home, Office) is saved, then the change. Never on load. */
+const ownLocs=()=>{if(!(S.locations||[]).length)S.locations=clone(DEF_LOCS).map(l=>({...l,createdAt:Date.now()}));return S.locations};
+const locUsed=id=>S.sales.some(x=>locOf(x)===id)||(S.loans||[]).some(x=>locOf(x)===id)||S.adjustments.some(x=>locOf(x)===id)||(S.counts||[]).some(x=>locOf(x)===id)||(S.moves||[]).some(m=>m.from===id||m.to===id);
+function openLocs(){if(!LOADED.has('locations')||!LOADED.has('moves'))return toast('Still loading — try again in a moment');
+  LC={names:Object.fromEntries(locs().map(l=>[l.id,l.name])),add:''};openSheet('Locations',renderLC)}
+function renderLC(){const st=stats(),units=id=>sum(S.products,p=>atL(st.get(p.id),id));
+  body().innerHTML=`<div class="note">Rename a location by typing over its name. New purchases always arrive at your main location; move them from there whenever you like.</div>
+  <div class="panel"><div class="lines">${locs().map(l=>`<div class="line" style="align-items:center"><label class="field" style="flex:1;margin:0"><span>${l.id===MAIN_LOC?'Main location · purchases arrive here':`${units(l.id)} units here`}${l.id===MAIN_LOC?` · ${units(l.id)} units`:''}</span><input id="lc-${esc(l.id)}" data-lc="${esc(l.id)}" value="${esc(LC.names[l.id]??l.name)}"></label>
+    ${l.id===MAIN_LOC?'':(locUsed(l.id)||units(l.id)?`<span class="note" style="max-width:90px;text-align:right">In use</span>`:`<button class="btn danger sm" data-act="lc-del" data-id="${esc(l.id)}">Remove</button>`)}</div>`).join('')}</div></div>
+  <button class="btn primary block" data-act="lc-save">Save names</button>
+  <h2>Add a location</h2>
+  <div class="lineform"><label class="field"><span>Name</span><input id="lc-add" data-lcadd="1" value="${esc(LC.add)}" placeholder="e.g. Storage unit"></label>
+  <button class="btn teal" data-act="lc-add">Add location</button></div>
+  <div class="note">A location can be removed once nothing has ever been sold, lent, adjusted, counted or moved there.</div>`}
+function saveLCNames(){const seen=new Set();
+  for(const l of locs()){const n=String(LC.names[l.id]??l.name).trim();if(!n)return toast('A location needs a name');if(seen.has(n.toLowerCase()))return toast(`“${n}” is used twice`);seen.add(n.toLowerCase())}
+  const changed=locs().filter(l=>String(LC.names[l.id]??l.name).trim()!==l.name);if(!changed.length)return toast('No changes');
+  ownLocs().forEach(l=>{const n=String(LC.names[l.id]??l.name).trim();if(n!==l.name)l.name=n});commit();renderLC();toast('Locations saved')}
+function addLC(){const n=String(LC.add).trim();if(!n)return toast('Type a name for the new location');
+  if(locs().some(l=>l.name.trim().toLowerCase()===n.toLowerCase()))return toast(`You already have “${n}”`);
+  const L=ownLocs();L.push({id:uid(),name:n,order:Math.max(0,...L.map(x=>num(x.order)))+1,createdAt:Date.now()});LC.add='';commit();renderLC();toast(`Added ${n}`)}
+function delLC(id){if(id===MAIN_LOC||locUsed(id))return;const st=stats();if(S.products.some(p=>atL(st.get(p.id),id)))return toast('Move the stock out first');
+  const nm=locName(id);S.locations=ownLocs().filter(l=>l.id!==id);delete LC.names[id];
+  if(S.invLoc===id){S.invLoc='all';keepLoc('nova-inv-loc','all')}if(S.cntLoc===id){S.cntLoc=MAIN_LOC;keepLoc('nova-cnt-loc',MAIN_LOC)}
+  commit();renderLC();toast(`Removed ${nm}`)}
+
 function adjLog(){
   const a=[...S.adjustments].sort(byDateDesc).slice(0,12);
   if(!a.length)return'';
   return `<h2>Recent stock adjustments</h2><div class="card"><div class="detail" style="border:0;background:var(--surface)"><div class="lines">${a.map(adjRow).join('')}</div></div></div>`;
 }
-const adjRow=a=>`<div class="line"><div>${esc(a.name||label(prod(a.productId)))}<small>${esc(fmtDate(a.date))} · ${esc(REASONS[a.reason]||a.reason)}${a.note?' · '+esc(a.note):''}</small></div>
+const adjRow=a=>`<div class="line"><div>${esc(a.name||label(prod(a.productId)))}<small>${esc(fmtDate(a.date))} · ${esc(REASONS[a.reason]||a.reason)}${multiLoc()?' · '+esc(locName(locOf(a))):''}${a.note?' · '+esc(a.note):''}</small></div>
   <div class="row" style="flex-wrap:nowrap"><b class="money" style="color:${num(a.qty)<0?'var(--bad)':'var(--good)'}">${num(a.qty)>0?'+':''}${num(a.qty)}</b><button class="btn danger sm" data-act="del" data-col="adjustments" data-id="${esc(a.id)}">Delete</button></div></div>`;
 
 /* ---------- Tristan: his orders at cost, labelling, and lending both ways (v4.5) ---------- */
@@ -409,7 +522,7 @@ function loanRow(l){
   else{stat=left?`<span class="pill open">${ret?`${ret} of ${q} returned · `:''}${left} owed back</span>`:'<span class="pill paid">All returned</span>';
     if(left)acts=`<button class="btn teal sm" data-act="ret-open" data-id="${esc(l.id)}">${l.dir==='out'?`${PARTNER} returned some`:`I returned some`}</button>`}
   return `<div class="sale"><div class="sale-h"><span>${esc(fmtDate(l.date))} · ${esc(DIR_LABEL[l.dir]||'')}</span><span class="money">${l.kind==='buy'?cad(loanAmt(l)):plural(q,'vial')}</span></div>
-    <div class="sale-items">${q} × ${esc(p?label(p):l.name||'Unknown item')} · ${l.kind==='buy'?`bought at ${cad(l.price)} each`:'trade · give back the same'}${(l.returns||[]).length?`<br><small class="note">Returned: ${(l.returns||[]).map(r=>`${num(r.qty)} on ${esc(fmtDate(r.date))}`).join(', ')}</small>`:''}${l.note?`<br><small class="note">${esc(l.note)}</small>`:''}</div>
+    <div class="sale-items">${q} × ${esc(p?label(p):l.name||'Unknown item')} · ${l.kind==='buy'?`bought at ${cad(l.price)} each`:'trade · give back the same'}${multiLoc()?` · ${l.dir==='out'?'from':'into'} ${esc(locName(locOf(l)))}`:''}${(l.returns||[]).length?`<br><small class="note">Returned: ${(l.returns||[]).map(r=>`${num(r.qty)} on ${esc(fmtDate(r.date))}`).join(', ')}</small>`:''}${l.note?`<br><small class="note">${esc(l.note)}</small>`:''}</div>
     <div class="sale-actions">${stat}${acts}<span style="flex:1"></span><button class="btn sm" data-act="loan-edit" data-id="${esc(l.id)}">Edit</button><button class="btn danger sm" data-act="del" data-col="loans" data-id="${esc(l.id)}">Delete</button></div></div>`;
 }
 /* hand over to Tristan: asks how many vials are being labelled */
@@ -459,15 +572,17 @@ function setTriPaid(id,paid){const p=S.purchases.find(x=>x.id===id);if(!p)return
 /* lend / borrow */
 let LN=null,RT=null;
 function openLoan(dir,id){const l=id?(S.loans||[]).find(x=>x.id===id):null;
-  LN=l?{id:l.id,dir:l.dir,pid:l.productId,qty:String(num(l.qty)),kind:l.kind,price:l.price!=null?String(l.price):'',paid:!!l.paid,date:l.date,note:l.note||''}
-    :{id:null,dir,pid:'',qty:'1',kind:'trade',price:'',paid:false,date:today(),note:''};
+  LN=l?{id:l.id,dir:l.dir,pid:l.productId,qty:String(num(l.qty)),kind:l.kind,price:l.price!=null?String(l.price):'',paid:!!l.paid,date:l.date,note:l.note||'',loc:locOf(l)}
+    :{id:null,dir,pid:'',qty:'1',kind:'trade',price:'',paid:false,date:today(),note:'',loc:memLoc('nova-loan-loc')};
   openSheet(l?'Edit':(dir==='out'?`${PARTNER} borrows from me`:`I borrow from ${PARTNER}`),renderLN)}
 function renderLN(){const p=prod(LN.pid),st=stats(),s=p?st.get(p.id):null;
-  const own=LN.id?(S.loans||[]).find(x=>x.id===LN.id):null,ownOut=own&&own.dir==='out'&&own.productId===LN.pid?(own.kind==='buy'?num(own.qty):loanLeft(own)):0;
+  const own=LN.id?(S.loans||[]).find(x=>x.id===LN.id):null,ownOut=own&&own.dir==='out'&&own.productId===LN.pid&&locOf(own)===LN.loc?(own.kind==='buy'?num(own.qty):loanLeft(own)):0;
+  const freeHere=s?freeL(s,LN.loc):0;
   body().innerHTML=`
   <div class="seg" role="group" aria-label="Direction" style="display:grid">${[['out',`${PARTNER} borrows from me`],['in',`I borrow from ${PARTNER}`]].map(([v,lb])=>`<button data-act="ln-set" data-k="dir" data-v="${v}" aria-pressed="${LN.dir===v}">${lb}</button>`).join('')}</div>
+  ${multiLoc()?`<h2>${LN.dir==='out'?'Vials come from':'Vials go to'}</h2>${locSeg('ln-loc',LN.loc)}`:''}
   <label class="field"><span>Item</span><select id="ln-pid" data-ln="pid">${productOptions(LN.pid)}</select></label>
-  ${p&&LN.dir==='out'?`<div class="${num(LN.qty)>s.available+ownOut?'warn':'note'}">${Math.max(0,s.available+ownOut)} available in your stock</div>`:''}
+  ${p&&LN.dir==='out'?`<div class="${num(LN.qty)>freeHere+ownOut?'warn':'note'}">${Math.max(0,freeHere+ownOut)} available ${multiLoc()?`at ${esc(locName(LN.loc))}`:'in your stock'}${multiLoc()?(o=>o?`<br>${o}`:'')(locs().filter(x=>x.id!==LN.loc&&atL(s,x.id)>0).map(x=>`${esc(x.name)} has ${atL(s,x.id)}`).join(' · ')):''}</div>`:''}
   <div class="grid2"><label class="field"><span>Vials</span><input id="ln-qty" data-ln="qty" inputmode="numeric" value="${esc(LN.qty)}"></label>
   <label class="field"><span>Date</span><input type="date" id="ln-date" data-ln="date" value="${esc(LN.date)}"></label></div>
   <h2>How it’s settled</h2>
@@ -488,7 +603,8 @@ function saveLN(){if(!LOADED.has('loans'))return toast('Still loading — try ag
   if(LN.kind==='buy'&&!(num(LN.price)>=0&&String(LN.price).trim()!==''))return toast('Enter the price you agreed');
   const ex=LN.id?(S.loans||[]).find(x=>x.id===LN.id):null;
   if(ex&&ex.kind==='trade'&&LN.kind==='trade'&&q<loanRet(ex))return toast(`${loanRet(ex)} have already been returned`);
-  const doc={id:LN.id||uid(),dir:LN.dir,productId:LN.pid,name:label(prod(LN.pid)),qty:q,kind:LN.kind,date:LN.date||today(),note:LN.note.trim(),createdAt:ex?.createdAt||Date.now()};
+  const doc={id:LN.id||uid(),dir:LN.dir,productId:LN.pid,name:label(prod(LN.pid)),qty:q,kind:LN.kind,loc:okLoc(LN.loc)?LN.loc:MAIN_LOC,date:LN.date||today(),note:LN.note.trim(),createdAt:ex?.createdAt||Date.now()};
+  keepLoc('nova-loan-loc',doc.loc);
   if(LN.kind==='buy'){doc.price=r2(num(LN.price));doc.paid=!!LN.paid;doc.paidDate=LN.paid?(ex&&ex.paid&&ex.paidDate?ex.paidDate:today()):null}
   else doc.returns=ex&&ex.returns?ex.returns:[];
   if(ex){Object.keys(ex).forEach(k=>delete ex[k]);Object.assign(ex,doc)}else S.loans.push(doc);
@@ -497,7 +613,7 @@ function openRet(id){const l=(S.loans||[]).find(x=>x.id===id);if(!l)return;RT={i
   openSheet(l.dir==='out'?`${PARTNER} returned vials`:`I returned vials`,()=>{body().innerHTML=`<div class="note">${num(l.qty)} × ${esc(label(prod(l.productId)))} · ${loanLeft(l)} still owed back</div>
   <div class="grid2"><label class="field"><span>Vials returned</span><input id="rt-qty" data-rt="qty" inputmode="numeric" value="${esc(RT.qty)}"></label>
   <label class="field"><span>Date</span><input type="date" id="rt-date" data-rt="date" value="${esc(RT.date)}"></label></div>
-  <div class="note">${l.dir==='out'?'Returned vials go back into your stock.':'Returned vials come out of your stock.'}</div>
+  <div class="note">${l.dir==='out'?`Returned vials go back into your stock${multiLoc()?` at ${esc(locName(locOf(l)))}`:''}.`:`Returned vials come out of your stock${multiLoc()?` at ${esc(locName(locOf(l)))}`:''}.`}</div>
   <button class="btn primary block" data-act="rt-save">Save</button>`})}
 function saveRT(){const l=(S.loans||[]).find(x=>x.id===RT.id);if(!l)return closeSheet();const q=num(RT.qty);
   if(!(q>0)||Math.round(q)!==q)return toast('Enter a whole number of vials');if(q>loanLeft(l))return toast(`Only ${loanLeft(l)} owed back`);
@@ -505,60 +621,65 @@ function saveRT(){const l=(S.loans||[]).find(x=>x.id===RT.id);if(!l)return close
 
 /* ---------- Inventory check: count the shelf and compare (v4.5) ---------- */
 let CT=null;
-function shelf(pid,st=stats(),w=triWaitingBy()){const s=st.get(pid);return{s,yours:s.onHand,tri:w[pid]||0,expect:s.onHand+(w[pid]||0)}}
-const lastCount=pid=>(S.counts||[]).filter(c=>c.productId===pid).sort(byDateDesc)[0];
+/* v4.7: counts are per location. Tristan's waiting vials arrive with the purchase, so they sit at Home (the main location). */
+const cntLoc=()=>okLoc(S.cntLoc)?S.cntLoc:MAIN_LOC;
+function shelf(pid,loc=MAIN_LOC,st=stats(),w=triWaitingBy()){const s=st.get(pid),yours=atL(s,loc),tri=loc===MAIN_LOC?(w[pid]||0):0;return{s,loc,yours,tri,expect:yours+tri}}
+const lastCount=(pid,loc=MAIN_LOC)=>(S.counts||[]).filter(c=>c.productId===pid&&locOf(c)===loc).sort(byDateDesc)[0];
 const diffTxt=d=>d===0?'<span class="pill paid">Match ✓</span>':d<0?`<span class="pill unpaid">${-d} short</span>`:`<span class="pill open">${d} over</span>`;
 function vCount(){
-  if(!LOADED.has('counts')&&!S.dbErr)return `${banner()}<div class="empty"><b>Loading…</b><p>Getting your past counts.</p></div>`;
-  const st=stats(),w=triWaitingBy(),q=S.cntQ.trim().toLowerCase();
+  if((!LOADED.has('counts')||!LOADED.has('moves')||!LOADED.has('locations'))&&!S.dbErr)return `${banner()}<div class="empty"><b>Loading…</b><p>Getting your past counts.</p></div>`;
+  const st=stats(),w=triWaitingBy(),q=S.cntQ.trim().toLowerCase(),L=cntLoc();
   const ps=sortedProducts().filter(p=>!q||label(p).toLowerCase().includes(q));
-  const hist=[...(S.counts||[])].sort(byDateDesc).slice(0,40);
+  const hist=[...(S.counts||[])].filter(c=>!multiLoc()||locOf(c)===L).sort(byDateDesc).slice(0,40);
   return `${banner()}
-  <div class="head"><div><h1>Inventory check</h1><p>Pick an item, count what’s on your shelf, and compare it with what the Dashboard says.</p></div></div>
+  <div class="head"><div><h1>Inventory check</h1><p>${multiLoc()?'Pick where you are, then an item. Count what’s on the shelf there and compare it with what the Dashboard says.':'Pick an item, count what’s on your shelf, and compare it with what the Dashboard says.'}</p></div></div>
+  ${multiLoc()?`<div class="chips" role="group" aria-label="Location">${locs().map(l=>`<button class="chip" data-act="cnt-loc" data-v="${esc(l.id)}" aria-pressed="${L===l.id}">${esc(l.name)}</button>`).join('')}</div>`:''}
   <div class="toolbar"><input class="search" id="cntQ" type="search" placeholder="Search items" value="${esc(S.cntQ)}" aria-label="Search items"></div>
   <div class="inv" id="cnt-list">${cntList(ps,st,w)}</div>
-  <h2>Past checks</h2>
+  <h2>Past checks${multiLoc()?` · ${esc(locName(L))}`:''}</h2>
   ${hist.length?`<div class="card"><div class="detail" style="border:0;background:var(--surface)"><div class="lines">${hist.map(countRow).join('')}</div></div></div>`:`<div class="note">No counts yet. Each check is saved here with its date.</div>`}`;
 }
 function cntList(ps,st=stats(),w=triWaitingBy()){
-  if(!ps.length)return empty('Nothing matches','Clear the search.');
-  return ps.map(p=>{const x=shelf(p.id,st,w),lc=lastCount(p.id);
+  if(!ps.length)return empty('Nothing matches','Clear the search.');const L=cntLoc();
+  return ps.map(p=>{const x=shelf(p.id,L,st,w),lc=lastCount(p.id,L);
     return `<button class="item" data-act="cnt-open" data-id="${esc(p.id)}">${photoOf(p)?`<img class="thumb" src="${photoOf(p)}" alt="">`:`<span class="cap" style="background:${capColor(p)}"></span>`}
       <div class="sum-main"><b>${esc(p.name)} <span style="color:var(--muted);font-weight:500">${esc(p.strength||'')}</span></b>
       <small>${lc?`Last counted ${esc(fmtDate(lc.date))} · ${num(lc.diff)===0?'matched':num(lc.diff)<0?`${-num(lc.diff)} short`:`${num(lc.diff)} over`}`:'Not counted yet'}</small></div>
-      <div class="stock"><b>${x.expect}</b><span class="pend" style="color:var(--muted)">on the shelf${x.tri?` · ${x.tri} ${PARTNER}’s`:''}</span></div></button>`}).join('')}
-const countRow=c=>`<div class="line"><div>${esc(c.name||label(prod(c.productId)))}<small>${esc(fmtDate(c.date))} · counted ${num(c.counted)}, Dashboard said ${num(c.expected)}${num(c.triWaiting)?` (incl. ${num(c.triWaiting)} ${PARTNER}’s)`:''}${num(c.diff)?(c.updated?' · stock updated':' · stock left as is'):''}</small></div>
+      <div class="stock"><b>${x.expect}</b><span class="pend" style="color:var(--muted)">${multiLoc()?`at ${esc(locName(L))}`:'on the shelf'}${x.tri?` · ${x.tri} ${PARTNER}’s`:''}</span></div></button>`}).join('')}
+const countRow=c=>`<div class="line"><div>${esc(c.name||label(prod(c.productId)))}<small>${esc(fmtDate(c.date))}${multiLoc()?' · '+esc(locName(locOf(c))):''} · counted ${num(c.counted)}, Dashboard said ${num(c.expected)}${num(c.triWaiting)?` (incl. ${num(c.triWaiting)} ${PARTNER}’s)`:''}${num(c.diff)?(c.updated?' · stock updated':' · stock left as is'):''}</small></div>
   <div class="row" style="flex-wrap:nowrap">${diffTxt(num(c.diff))}<button class="btn danger sm" data-act="del" data-col="counts" data-id="${esc(c.id)}">Delete</button></div></div>`;
-function openCount(pid){AF=null;CT={pid,counted:'',date:today(),step:'count'};openSheet('Count '+label(prod(pid)),renderCT)}
-function renderCT(){const p=prod(CT.pid);if(!p)return closeSheet();const x=shelf(p.id),s=x.s;
+function openCount(pid){if(!LOADED.has('moves'))return toast('Still loading — try again in a moment');AF=null;CT={pid,counted:'',date:today(),step:'count',loc:cntLoc()};openSheet('Count '+label(prod(pid)),renderCT)}
+function renderCT(){const p=prod(CT.pid);if(!p)return closeSheet();const x=shelf(p.id,CT.loc),s=x.s,here=multiLoc()?` at ${esc(locName(CT.loc))}`:'';
   const n=num(CT.counted),has=String(CT.counted).trim()!=='',d=has?n-x.expect:0;
   if(CT.step==='ask'){const to=n-x.tri;body().innerHTML=`<div class="askpaid"><div class="ap-q">You counted <b>${n}</b>, the Dashboard says <b>${x.expect}</b> (${d<0?`${-d} short`:`${d} over`}).<br>Update your inventory?</div>
     <div class="ap-amt">${x.yours} → ${to}</div>
-    <div class="note" style="text-align:center">Your stock of ${esc(label(p))} goes from ${x.yours} to ${to}${x.tri?` (the other ${x.tri} on the shelf are ${PARTNER}’s)`:''}. It’s saved as a stock adjustment: Recount / correction.</div>
+    <div class="note" style="text-align:center">Your stock of ${esc(label(p))}${here} goes from ${x.yours} to ${to}${x.tri?` (the other ${x.tri} on the shelf are ${PARTNER}’s)`:''}. It’s saved as a stock adjustment: Recount / correction.</div>
     ${to<0?`<div class="warn">That’s below zero: fewer on the shelf than ${PARTNER}’s ${x.tri} waiting vials.</div>`:''}
     <button class="btn primary block" data-act="ct-yes">Yes, update to ${to}</button>
     <button class="btn block" data-act="ct-no">No, keep it as it is</button>
     <button class="btn ghost block" data-act="ct-back">Back</button></div>`;return}
-  body().innerHTML=`${photoOf(p)?`<img class="hero-vial" src="${photoOf(p)}" alt="${esc(label(p))} vial" style="max-width:180px">`:''}
+  const pend=num(s.pendAt[CT.loc]),others=multiLoc()?locs().filter(l=>l.id!==CT.loc&&atL(s,l.id)).map(l=>`${atL(s,l.id)} at ${esc(l.name)}`):[];
+  body().innerHTML=`${multiLoc()?`<h2>Where are you counting?</h2>${locSeg('ct-loc',CT.loc)}`:''}
+  ${photoOf(p)?`<img class="hero-vial" src="${photoOf(p)}" alt="${esc(label(p))} vial" style="max-width:180px">`:''}
   <h2>What the Dashboard says</h2>
-  <div class="eq">${ln('','Your stock on hand',String(x.yours))}${x.tri?ln('+',`${PARTNER}’s vials waiting to hand over`,String(x.tri)):''}${ln('=','Expected on the shelf',String(x.expect),1)}</div>
-  <div class="note">${s.pending?`${s.pending} of yours are set aside for open orders (still on the shelf). `:''}${s.lentOut?`${s.lentOut} lent to ${PARTNER} (not on the shelf). `:''}${s.borrowIn?`${s.borrowIn} borrowed from ${PARTNER} are included. `:''}${s.onOrder?`${s.onOrder} still on order (not arrived). `:''}</div>
+  <div class="eq">${ln('',`Your stock${multiLoc()?here:' on hand'}`,String(x.yours))}${x.tri?ln('+',`${PARTNER}’s vials waiting to hand over`,String(x.tri)):''}${ln('=',`Expected on the shelf${here}`,String(x.expect),1)}</div>
+  <div class="note">${pend?`${pend} of yours${here} are set aside for open orders (still on the shelf). `:''}${others.length?`Not counted here: ${others.join(', ')}. `:''}${s.lentOut?`${s.lentOut} lent to ${PARTNER} (not on the shelf). `:''}${s.borrowIn?`${s.borrowIn} borrowed from ${PARTNER} are included. `:''}${s.onOrder&&CT.loc===MAIN_LOC?`${s.onOrder} still on order (not arrived). `:''}</div>
   <h2>Your count</h2>
   <div class="lineform"><div class="grid2"><label class="field"><span>How many are on the shelf?</span><input id="ct-n" data-ct="counted" inputmode="numeric" value="${esc(CT.counted)}" placeholder="0"></label>
   <label class="field"><span>Date</span><input type="date" id="ct-date" data-ct="date" value="${esc(CT.date)}"></label></div>
   <div id="ct-diff">${ctDiff(x)}</div></div>
   <button class="btn primary block" data-act="ct-save">Save count</button>
-  ${(S.counts||[]).some(c=>c.productId===p.id)?`<h2>Past checks</h2><div class="panel"><div class="lines">${(S.counts||[]).filter(c=>c.productId===p.id).sort(byDateDesc).slice(0,10).map(countRow).join('')}</div></div>`:''}`}
+  ${(S.counts||[]).some(c=>c.productId===p.id)?`<h2>Past checks</h2><div class="panel"><div class="lines">${(S.counts||[]).filter(c=>c.productId===p.id&&(!multiLoc()||locOf(c)===CT.loc)).sort(byDateDesc).slice(0,10).map(countRow).join('')}</div></div>`:''}`}
 function ctDiff(x){const has=String(CT.counted).trim()!=='';if(!has)return '<div class="note">Type your count to compare.</div>';const d=num(CT.counted)-x.expect;
   return `<div class="row">${diffTxt(d)}<span class="note">${d===0?'Your count matches the Dashboard.':d<0?`${-d} fewer than the Dashboard says.`:`${d} more than the Dashboard says.`}</span></div>`}
 function saveCT(update){if(!LOADED.has('counts'))return toast('Still loading — try again in a moment');
-  const p=prod(CT.pid),x=shelf(CT.pid);const raw=String(CT.counted).trim();
+  const p=prod(CT.pid),x=shelf(CT.pid,CT.loc);const raw=String(CT.counted).trim();
   if(!/^\d+$/.test(raw))return toast('Enter the number you counted');
   const n=+raw,d=n-x.expect;
   if(d!==0&&update===undefined){CT.step='ask';return renderCT()}
-  const rec={id:uid(),date:CT.date||today(),productId:p.id,name:label(p),counted:n,expected:x.expect,yours:x.yours,triWaiting:x.tri,diff:d,updated:!!(d&&update),createdAt:Date.now()};
-  if(d&&update){const a={id:uid(),productId:p.id,name:label(p),qty:d,reason:'recount',date:rec.date,note:'Inventory count',createdAt:Date.now()};S.adjustments.push(a);rec.adjId=a.id}
-  S.counts.push(rec);commit();closeSheet();toast(d===0?'Count saved · matches ✓':update?`Count saved · stock updated to ${x.yours+d}`:'Count saved · stock left as is')}
+  const rec={id:uid(),date:CT.date||today(),productId:p.id,name:label(p),loc:x.loc,counted:n,expected:x.expect,yours:x.yours,triWaiting:x.tri,diff:d,updated:!!(d&&update),createdAt:Date.now()};
+  if(d&&update){const a={id:uid(),productId:p.id,name:label(p),qty:d,reason:'recount',loc:x.loc,date:rec.date,note:'Inventory count',createdAt:Date.now()};S.adjustments.push(a);rec.adjId=a.id}
+  S.counts.push(rec);commit();closeSheet();toast(d===0?'Count saved · matches ✓':update?`Count saved · ${multiLoc()?locName(x.loc)+' ':''}stock updated to ${x.yours+d}`:'Count saved · stock left as is')}
 
 /* ---------- Financials ---------- */
 function vFinancials(){
@@ -759,7 +880,7 @@ function route(){const h=location.hash.slice(1);S.tab=TABS.includes(h)?h:'purcha
 /* ---------- sheet ---------- */
 const SHEET={refresh:null};
 function openSheet(title,fn,opts={}){$('#sheet-title').textContent=title;SHEET.refresh=opts.liveRefresh?fn:null;$('#sheet').hidden=false;document.body.style.overflow='hidden';fn();$('#sheet').scrollTop=0}
-function closeSheet(){$('#sheet').hidden=true;document.body.style.overflow='';SHEET.refresh=null;PF=null;PA=null;SF=null;AF=null;NI=null;IMP=null;RS=null;PR=null;TH=null;LN=null;RT=null;CT=null}
+function closeSheet(){$('#sheet').hidden=true;document.body.style.overflow='';SHEET.refresh=null;PF=null;PA=null;SF=null;AF=null;NI=null;IMP=null;RS=null;PR=null;TH=null;LN=null;RT=null;CT=null;MV=null;LC=null}
 const body=()=>$('#sheet-body');
 
 function productOptions(sel,{withNew=false,sale=null}={}){
@@ -769,7 +890,7 @@ function productOptions(sel,{withNew=false,sale=null}={}){
   for(const c of ['peptide','bac','other']){
     let ps=sortedProducts().filter(p=>(p.category||'peptide')===c);
     if(!ps.length)continue;
-    h+=`<optgroup label="${groups[c]}">${ps.map(p=>`<option value="${esc(p.id)}" ${p.id===sel?'selected':''}>${esc(label(p))}${sale?(v=>v>0?` — ${v} available`:` — ${v<0?0:v} available (back-order)`)(st.get(p.id).available-sum(sale.lines.filter(l=>l.pid===p.id),l=>l.qty)):''}</option>`).join('')}</optgroup>`;
+    h+=`<optgroup label="${groups[c]}">${ps.map(p=>`<option value="${esc(p.id)}" ${p.id===sel?'selected':''}>${esc(label(p))}${sale?(v=>v>0?` — ${v} available`:` — ${v<0?0:v} available (back-order)`)(freeL(st.get(p.id),sale.loc||MAIN_LOC)-sum(sale.lines.filter(l=>l.pid===p.id),l=>l.qty)):''}</option>`).join('')}</optgroup>`;
   }
   if(withNew)h+=`<option value="__new">+ Add a new item…</option>`;
   return h;
@@ -951,28 +1072,30 @@ function savePF(){
 let SF=null;
 function openSale(id){
   const s=id?S.sales.find(x=>x.id===id):null;
-  SF=s?{id:s.id,customer:s.customer,date:s.date,pick:'',qty:'1',price:'',lines:(s.items||[]).map(i=>({pid:i.productId,qty:String(i.qty),price:String(i.unitPrice)})),discount:String(num(s.discountPct)),note:s.note||'',createdAt:s.createdAt}
-     :{id:null,customer:'',date:today(),pick:'',qty:'1',price:'',lines:[],discount:'0',note:''};
+  SF=s?{id:s.id,customer:s.customer,date:s.date,pick:'',qty:'1',price:'',lines:(s.items||[]).map(i=>({pid:i.productId,qty:String(i.qty),price:String(i.unitPrice)})),discount:String(num(s.discountPct)),note:s.note||'',createdAt:s.createdAt,loc:locOf(s)}
+     :{id:null,customer:'',date:today(),pick:'',qty:'1',price:'',lines:[],discount:'0',note:'',loc:memLoc('nova-sale-loc')};
   openSheet(s?'Open order':'New sale',renderSF);
 }
 function sfCalc(){const sub=sum(SF.lines,l=>num(l.qty)*num(l.price));const d=Math.min(100,Math.max(0,num(SF.discount)));const disc=sub*d/100;return{sub,d,disc,total:sub-disc,count:sum(SF.lines,l=>l.qty)}}
-function sfAvail(pid){return stats(SF.id).get(pid).available-sum(SF.lines.filter(l=>l.pid===pid),l=>l.qty)}
+function sfAvail(pid){return freeL(stats(SF.id).get(pid),SF.loc)-sum(SF.lines.filter(l=>l.pid===pid),l=>l.qty)}
 function renderSF(){
   SF.koOk=false;
   const c=sfCalc(),pp=prod(SF.pick),left=pp?sfAvail(pp.id):0,st=stats(SF.id);
   const names=[...new Set(S.sales.map(s=>String(s.customer||'').trim()).filter(Boolean))].sort();
-  const anyStock=sortedProducts().some(p=>st.get(p.id).available>0);
+  const anyStock=sortedProducts().some(p=>freeL(st.get(p.id),SF.loc)>0);
+  const elsewhere=pid=>{const s=st.get(pid);return locs().filter(l=>l.id!==SF.loc&&atL(s,l.id)>0).map(l=>`${esc(l.name)} has ${atL(s,l.id)}`).join(' · ')};
   body().innerHTML=`
   ${SF.id?`<div class="note"><span class="pill open">Open order</span> These items are set aside as pending. Finish the sale at pickup, or cancel to put them back in stock.</div>`:''}
   <div class="grid2"><label class="field"><span>Customer</span><input id="sf-cust" data-sf="customer" list="custlist" value="${esc(SF.customer)}" placeholder="Customer name" autocomplete="off"></label>
   <label class="field"><span>Date</span><input type="date" id="sf-date" data-sf="date" value="${esc(SF.date)}"></label></div>
   <datalist id="custlist">${names.map(n=>`<option value="${esc(n)}">`).join('')}</datalist>
+  ${multiLoc()?`<h2>Taking stock from</h2>${locSeg('sf-loc',SF.loc)}`:''}
   <h2>Add items</h2>
   <div class="lineform">
     <div class="pick-row">${photoOf(pp)?`<img class="thumb" src="${photoOf(pp)}" alt="">`:''}<select class="inp" id="sf-pick" data-sf="pick" aria-label="Item">${productOptions(SF.pick,{sale:SF})}</select></div>
     <div class="grid2"><label class="field"><span>Qty (${unitWord(pp)}s)</span><input id="sf-qty" data-sf="qty" inputmode="numeric" value="${esc(SF.qty)}"></label>
     <label class="field"><span>Price each (CAD)</span><input id="sf-price" data-sf="price" inputmode="decimal" value="${esc(SF.price)}" placeholder="0.00"></label></div>
-    ${pp?`<div class="${num(SF.qty)>left?'warn':'note'}">${Math.max(0,left)} available${st.get(pp.id).pending?` · ${st.get(pp.id).pending} pending in other open orders`:''}${num(SF.qty)>left?` · you can still add it as a back-order`:''}</div>`:''}
+    ${pp?`<div class="${num(SF.qty)>left?'warn':'note'}">${Math.max(0,left)} available${multiLoc()?` at ${esc(locName(SF.loc))}`:''}${num(st.get(pp.id).pendAt[SF.loc])?` · ${num(st.get(pp.id).pendAt[SF.loc])} pending in other open orders`:''}${num(SF.qty)>left?` · you can still add it as a back-order`:''}${multiLoc()&&elsewhere(pp.id)?`<br>${elsewhere(pp.id)}`:''}</div>`:''}
     <button class="btn teal" data-act="sf-add" ${SF.pick?'':'disabled'}>Add to sale</button>
   </div>
   ${!anyStock&&!SF.lines.length?`<div class="note">Nothing is in stock right now. You can still start an open order — it can be finished once the stock comes in.</div>`:''}
@@ -985,7 +1108,7 @@ function renderSF(){
   <div class="chips">${[[0,'No discount'],[20,'20% · 10-vial deal']].map(([v,l])=>`<button class="chip" data-act="sf-disc" data-v="${v}" aria-pressed="${num(SF.discount)===v}">${l}</button>`).join('')}</div>
   <label class="field"><span>Note (optional)</span><input id="sf-note" data-sf="note" value="${esc(SF.note)}"></label>
   <div class="totals" id="sf-totals">${sfTotals(c)}</div>
-  ${(sh=>sh.length?`<div class="warnbox"><b>Can’t finish yet</b><div>Short ${esc(shortText(sh))}. Save it as an open order, then finish it once you log a purchase or adjust stock.</div></div>`:'')(shortages(SF.lines,SF.id))}
+  ${(sh=>sh.length?`<div class="warnbox"><b>Can’t finish yet</b><div>Short ${esc(shortText(sh))}${multiLoc()?` at ${esc(locName(SF.loc))}`:''}. ${multiLoc()?'Move stock there or take it from another location, or save it as an open order.':'Save it as an open order, then finish it once you log a purchase or adjust stock.'}</div></div>`:'')(shortages(SF.lines,SF.id,SF.loc))}
   <div class="note">When you tap Finish sale, you’ll be asked whether it’s been paid.</div>
   <div class="grid2"><button class="btn block" data-act="sf-open">${SF.id?'Save changes':'Save as open order'}</button>
   <button class="btn primary block" data-act="sf-finish">Finish sale</button></div>
@@ -1000,8 +1123,8 @@ function saveSF(mode,paidAns){
   const lines=SF.lines.filter(l=>num(l.qty)>0);
   if(!lines.length)return toast('Add at least one item');
   const finish=mode==='finish';
-  if(finish){const sh=shortages(lines,SF.id);if(sh.length)return toast(`Can’t finish yet: short ${shortText(sh)}. Log a purchase or adjust stock first.`);
-    const ko=knockOn(lines,SF.id);if(ko.length&&!SF.koOk){SF.koOk=true;const b=document.querySelector('[data-act="sf-finish"]');if(b){b.textContent='Tap again to finish';b.classList.add('armed')}
+  if(finish){const sh=shortages(lines,SF.id,SF.loc);if(sh.length)return toast(`Can’t finish yet: short ${shortText(sh)}${multiLoc()?` at ${locName(SF.loc)}`:''}. ${multiLoc()?'Move stock there or choose another location.':'Log a purchase or adjust stock first.'}`);
+    const ko=knockOn(lines,SF.id,SF.loc);if(ko.length&&!SF.koOk){SF.koOk=true;const b=document.querySelector('[data-act="sf-finish"]');if(b){b.textContent='Tap again to finish';b.classList.add('armed')}
       return toast(`Finishing this leaves ${ko.map(k=>`${k.cust}’s order short ${k.short} × ${label(prod(k.pid))}`).join('; ')}`)}
     if(paidAns===undefined)return askPaid();}
   const c=sfCalc();
@@ -1009,8 +1132,9 @@ function saveSF(mode,paidAns){
   const doc={id:SF.id||uid(),customer:SF.customer.trim(),date:SF.date||today(),note:SF.note.trim(),
     items:lines.map(l=>({productId:l.pid,name:label(prod(l.pid)),qty:num(l.qty),unitPrice:r2(num(l.price))})),
     subtotal:r2(c.sub),discountPct:c.d,discount:r2(c.disc),total:r2(c.sub-c.disc),
-    status:finish?'completed':'open',paid:finish&&paidAns===true,paidDate:finish&&paidAns===true?today():null,completedDate:finish?today():null,createdAt:prev?.createdAt||Date.now()};
+    loc:okLoc(SF.loc)?SF.loc:MAIN_LOC,status:finish?'completed':'open',paid:finish&&paidAns===true,paidDate:finish&&paidAns===true?today():null,completedDate:finish?today():null,createdAt:prev?.createdAt||Date.now()};
   if(prev)Object.assign(prev,doc);else S.sales.push(doc);
+  keepLoc('nova-sale-loc',doc.loc);
   commit();afterSave(doc,finish);
 }
 
@@ -1025,7 +1149,7 @@ function askPaid(){
 
 /* ---------- product / adjust ---------- */
 let AF=null;
-function openAdjust(pid=''){AF={pid,dir:'out',qty:'1',reason:'personal',date:today(),note:'',edit:null};openSheet(pid?label(prod(pid)):'Adjust stock',renderAF,{liveRefresh:true})}
+function openAdjust(pid=''){AF={pid,dir:'out',qty:'1',reason:'personal',date:today(),note:'',edit:null,loc:okLoc(S.invLoc)?S.invLoc:MAIN_LOC};openSheet(pid?label(prod(pid)):'Adjust stock',renderAF,{liveRefresh:true})}
 function renderAF(){
   const st=stats(),p=prod(AF.pid),s=p?st.get(p.id):null;
   if(p&&!AF.edit)AF.edit={name:p.name,strength:p.strength||'',price:String(p.price??''),category:p.category||'peptide'};
@@ -1036,6 +1160,8 @@ function renderAF(){
   body().innerHTML=`
   ${p?(photoOf(p)?`<img class="hero-vial" src="${photoOf(p)}" alt="${esc(label(p))} vial">`:`<div class="hero-vial empty-photo"><span class="cap" style="background:${capColor(p)}"></span><span>No photo yet</span></div>`):''}
   ${p?`<div class="kpis">${kpi('On hand',s.onHand,'hl')}${kpi('Pending',s.pending)}${kpi('Available',s.available)}</div>
+  ${multiLoc()?`<div class="kpis${locs().length===2||locs().length===4?' k4':''}">${locs().map(l=>kpi(esc(l.name),atL(s,l.id),'',num(s.pendAt[l.id])?`${num(s.pendAt[l.id])} pending`:'')).join('')}</div>
+  <button class="btn block" data-act="mv-open" data-id="${esc(p.id)}">Move between locations</button>`:''}
   <div class="kpis">${kpi('Avg cost',s.avg?cad(s.avg):'—')}${kpi('Sold',s.sold)}${kpi('Used / lost',s.personal+s.damaged+s.recount)}</div>
   ${s.onOrder||s.lentOut||s.borrowIn||(triWaitingBy()[p.id]||0)?`<div class="note">${[s.onOrder?`${s.onOrder} on order (not arrived yet)`:'',s.lentOut?`${s.lentOut} lent to ${PARTNER}`:'',s.borrowIn?`${s.borrowIn} borrowed from ${PARTNER} (included in on hand)`:'',triWaitingBy()[p.id]?`${triWaitingBy()[p.id]} of ${PARTNER}’s waiting to hand over (not yours, not counted)`:''].filter(Boolean).join(' · ')}</div>`:''}
   <button class="btn block" data-act="cnt-open" data-id="${esc(p.id)}">Count this item</button>
@@ -1044,6 +1170,7 @@ function renderAF(){
   <h2>${AF.dir==='out'?'Pull from stock':'Add to stock'}</h2>
   <div class="lineform">
     <div class="seg" role="group" aria-label="Direction">${[['out','Pull out'],['in','Add in']].map(([v,l])=>`<button data-act="af-dir" data-v="${v}" aria-pressed="${AF.dir===v}">${l}</button>`).join('')}</div>
+    ${multiLoc()?`<div class="field"><span>${AF.dir==='out'?'Pull from':'Add to'}</span>${locSeg('af-loc',AF.loc)}</div>${p&&AF.dir==='out'?`<div class="note">${atL(s,AF.loc)} at ${esc(locName(AF.loc))}</div>`:''}`:''}
     <div class="grid2"><label class="field"><span>Qty (${unitWord(p)}s)</span><input id="af-qty" data-af="qty" inputmode="numeric" value="${esc(AF.qty)}"></label>
     <label class="field"><span>Reason</span><select id="af-reason" data-af="reason">${reasons.map(r=>`<option value="${r}" ${AF.reason===r?'selected':''}>${REASONS[r]}</option>`).join('')}</select></label></div>
     <div class="grid2"><label class="field"><span>Date</span><input type="date" id="af-date" data-af="date" value="${esc(AF.date)}"></label>
@@ -1064,7 +1191,7 @@ function renderAF(){
 }
 function saveAF(){
   const q=Math.round(num(AF.qty));if(!AF.pid)return toast('Choose an item');if(q<=0)return toast('Enter a quantity');
-  S.adjustments.push({id:uid(),productId:AF.pid,name:label(prod(AF.pid)),qty:AF.dir==='out'?-q:q,reason:AF.reason,date:AF.date||today(),note:AF.note.trim(),createdAt:Date.now()});
+  S.adjustments.push({id:uid(),productId:AF.pid,name:label(prod(AF.pid)),qty:AF.dir==='out'?-q:q,reason:AF.reason,loc:okLoc(AF.loc)?AF.loc:MAIN_LOC,date:AF.date||today(),note:AF.note.trim(),createdAt:Date.now()});
   commit();toast(AF.dir==='out'?`Pulled ${q}`:`Added ${q}`);AF.qty='1';AF.note='';renderAF();
 }
 function savePE(){
@@ -1100,7 +1227,7 @@ function openFx(){
   <div class="backup"><div class="note">Signed in as <b>${esc(window.NovaCloud?.user()?.email||'')}</b>.</div>
   <button class="btn" data-act="signout">Sign out</button></div>
   <h2>Danger zone</h2>
-  <div class="danger-zone"><b>Clear purchases &amp; sales</b><div class="note" style="color:var(--fg)">Erases every purchase, sale, stock adjustment, lending record and inventory count. Your products, prices and photos stay.</div>
+  <div class="danger-zone"><b>Clear purchases &amp; sales</b><div class="note" style="color:var(--fg)">Erases every purchase, sale, stock adjustment, lending record, inventory count and stock move. Your products, prices and photos stay.</div>
   <button class="btn outline-red" data-act="clear-1">Clear purchases &amp; sales…</button></div>`});
 }
 function openClear(){
@@ -1109,9 +1236,9 @@ function openClear(){
     <li>${plural(S.purchases.length,'purchase order')}</li>
     <li>${plural(S.sales.length,'sale')}, including open orders and customer history</li>
     <li>${plural(S.adjustments.length,'stock adjustment')}, including personal use</li>
-    <li>${plural((S.loans||[]).length,'lending record')} with ${PARTNER} and ${plural((S.counts||[]).length,'inventory count')}</li></ul>
+    <li>${plural((S.loans||[]).length,'lending record')} with ${PARTNER} and ${plural((S.counts||[]).length,'inventory count')}</li><li>${plural((S.moves||[]).length,'stock move')} between locations</li></ul>
     <div>You’ll be back to <b>CA$0 revenue, CA$0 expenses and 0 inventory</b>. This can’t be undone.</div></div>
-  <div class="okbox"><b>These stay:</b><ul><li>All ${S.products.length} products, with names, strengths and sale prices</li><li>All vial photos, including ones you added</li><li>Your exchange-rate setting</li></ul></div>
+  <div class="okbox"><b>These stay:</b><ul><li>All ${S.products.length} products, with names, strengths and sale prices</li><li>All vial photos, including ones you added</li><li>Your exchange-rate setting</li><li>Your locations (${esc(locs().map(l=>l.name).join(', '))})</li></ul></div>
   <h2>Save a copy first</h2>
   <div class="grid2"><button class="btn" data-act="export">Export backup</button><button class="btn" data-act="xlsx-export">Export to Excel</button></div>
   <h2>Step 2 · Confirm</h2>
@@ -1121,7 +1248,7 @@ function openClear(){
 }
 function doClear(){
   if(!COLS.every(c=>LOADED.has(c)))return toast('Still loading — try again in a moment');
-  S.purchases=[];S.sales=[];S.adjustments=[];S.loans=[];S.counts=[];S.cleared=true;commit();closeSheet();toast('Purchases & sales cleared');
+  S.purchases=[];S.sales=[];S.adjustments=[];S.loans=[];S.counts=[];S.moves=[];S.cleared=true;commit();closeSheet();toast('Purchases & sales cleared');
 }
 
 /* ---------- receipts & order confirmations (JPEG, made on the phone, read-only) ---------- */
@@ -1301,14 +1428,14 @@ const canonById=list=>{const m=new Map();(list||[]).forEach(r=>{if(r&&r.id!=null
 async function startRestore(file){
   try{const j=JSON.parse(await file.text());
     if(!Array.isArray(j.products)||!Array.isArray(j.purchases))throw 0;
-    const bad=[];['products','purchases','sales','adjustments','loans','counts'].forEach(c=>(j[c]||[]).forEach(r=>{if(!okId(String(r?.id??'')))bad.push(`${c}: ${r?.id}`)}));
+    const bad=[];COLS.forEach(c=>(j[c]||[]).forEach(r=>{if(!okId(String(r?.id??'')))bad.push(`${c}: ${r?.id}`)}));
     RS={file:file.name,j,bad};openRestore();
   }catch(_){toast('That file isn’t a Nova Tracker backup')}
 }
 function openRestore(){
   const j=RS.j;
   openSheet('Restore backup',()=>{body().innerHTML=`<div class="note">${esc(RS.file)}${j.exportedAt?` · saved ${esc(fmtDate(String(j.exportedAt).slice(0,10)))}`:''}</div>
-  <div class="okbox"><b>This backup has</b><ul><li>${plural(j.purchases.length,'purchase order')}</li><li>${plural((j.sales||[]).length,'sale')}</li><li>${plural((j.adjustments||[]).length,'stock adjustment')}</li>${(j.loans||[]).length?`<li>${plural(j.loans.length,'lending record')} with ${PARTNER}</li>`:''}${(j.counts||[]).length?`<li>${plural(j.counts.length,'inventory count')}</li>`:''}<li>${plural(j.products.length,'product')}</li><li>${plural(Object.keys(j.photos||{}).length,'photo')} you added</li></ul></div>
+  <div class="okbox"><b>This backup has</b><ul><li>${plural(j.purchases.length,'purchase order')}</li><li>${plural((j.sales||[]).length,'sale')}</li><li>${plural((j.adjustments||[]).length,'stock adjustment')}</li>${(j.loans||[]).length?`<li>${plural(j.loans.length,'lending record')} with ${PARTNER}</li>`:''}${(j.counts||[]).length?`<li>${plural(j.counts.length,'inventory count')}</li>`:''}${(j.moves||[]).length?`<li>${plural(j.moves.length,'stock move')} between locations</li>`:''}<li>${plural(j.products.length,'product')}</li><li>${plural(Object.keys(j.photos||{}).length,'photo')} you added</li></ul></div>
   ${RS.bad.length?`<div class="warnbox"><b>${plural(RS.bad.length,'record')} can’t be stored and will be left out</b><ul class="problems">${RS.bad.slice(0,20).map(x=>`<li>${esc(x)}</li>`).join('')}</ul></div>`:''}
   <div class="warnbox"><b>Replace everything with this backup</b><div>Your purchases, sales, stock adjustments, products and added photos become exactly what’s in this file. Nothing in the file is changed or recalculated.</div>
   ${S.purchases.length+S.sales.length+S.adjustments.length?`<div>This replaces ${plural(S.purchases.length,'purchase')}, ${plural(S.sales.length,'sale')} and ${plural(S.adjustments.length,'adjustment')} already here.</div>`:''}</div>
@@ -1318,6 +1445,8 @@ function openRestore(){
 async function applyRestore(btn){
   const j=RS.j;if(!COLS.every(c=>LOADED.has(c)))return toast('Still loading — try again in a moment');btn.disabled=true;btn.textContent='Restoring…';
   const keep=r=>r&&okId(String(r.id??''));
+  // A backup from before v4.7 has no locations: keep the ones set up here.
+  if(!Array.isArray(j.locations))j.locations=clone(S.locations||[]);
   COLS.forEach(c=>S[c]=clone((j[c]||[]).filter(keep)).map(r=>(r.id=String(r.id),r)));
   S.photos={};Object.entries(j.photos||{}).forEach(([k,v])=>{if(okId(k)&&typeof v==='string')S.photos[k]=v});
   if(j.fx&&num(j.fx.rate)>0)S.fx=clone(j.fx);
@@ -1343,7 +1472,7 @@ function workbook(){
       ...(()=>{const t=first?triInfo(p):null;if(!t)return['','','','','',''];const h=t.hand;return[h.length?h[h.length-1].date:'',t.labelled||'',r2(t.labelFee)||'',r2(t.total),t.paid?'Yes':'No',t.paid?t.paidDate||'':'']})()])})});
   const saleRows=[];
   [...S.sales].sort((a,b)=>String(a.date).localeCompare(String(b.date))).forEach(s=>(s.items||[]).forEach((i,ix)=>{const first=ix===0;
-    saleRows.push([s.id,s.date,s.customer,STATUS_LABEL[ST(s)],ST(s)==='completed'?(isPaid(s)?'Yes':'No'):'',isPaid(s)?s.paidDate||s.date||'':'',i.productId,i.name,num(i.qty),num(i.unitPrice),r2(num(i.qty)*num(i.unitPrice)),first?num(s.discountPct):'',first?num(s.discount):'',first?num(s.total):'',first?s.note||'':''])}));
+    saleRows.push([s.id,s.date,s.customer,STATUS_LABEL[ST(s)],ST(s)==='completed'?(isPaid(s)?'Yes':'No'):'',isPaid(s)?s.paidDate||s.date||'':'',i.productId,i.name,num(i.qty),num(i.unitPrice),r2(num(i.qty)*num(i.unitPrice)),first?num(s.discountPct):'',first?num(s.discount):'',first?num(s.total):'',first?s.note||'':'',first?locName(locOf(s)):''])}));
   const cs=customers(()=>true);
   return [
     {name:'Summary',cols:[{h:'Figure (all amounts in CAD)',w:44},{h:'Value',w:18,t:'money'},{h:'How it’s worked out',w:70}],rows:[
@@ -1357,19 +1486,23 @@ function workbook(){
       [],['Month','','Paid sales / cost of goods / used or lost / NET / purchases'],
       ...F.months.map(m=>[fmtMonth(m.k),r2(m.n),`Paid ${cad(m.r)} · cost ${cad(m.c)} · used/lost ${cad(m.l)} · purchases ${cad(m.e)}`])]},
     {name:'Purchases',cols:[{h:'Order ID',w:16},{h:'Date',w:12,t:'date'},{h:'Supplier',w:16},{h:'Item ID',w:20},{h:'Item',w:28},{h:'Type',w:16},{h:'Kit or single',w:12},{h:'Qty',w:8,t:'num'},{h:'Units',w:8,t:'num'},{h:'Unit cost',w:11,t:'money'},{h:'Currency',w:9},{h:'Exchange rate',w:12,t:'rate'},{h:'Line cost CAD',w:13,t:'money'},{h:'Landed cost CAD',w:14,t:'money'},{h:'Landed per unit CAD',w:16,t:'money'},{h:'Shipping',w:10,t:'money'},{h:'Shipping currency',w:14},{h:'Shipping CAD',w:12,t:'money'},{h:'Items + shipping CAD',w:16,t:'money'},{h:'Discount %',w:10,t:'num'},{h:'Discount CAD',w:12,t:'money'},{h:'Credits CAD',w:12,t:'money'},{h:'Credit details',w:36},{h:'Order total CAD',w:14,t:'money'},{h:'Note',w:30},{h:'For',w:10},{h:'Received units',w:13,t:'num'},{h:'Paid to supplier',w:14},{h:'Tristan handed over',w:16,t:'date'},{h:'Vials labelled',w:13,t:'num'},{h:'Labelling CAD',w:13,t:'money'},{h:'Tristan owes CAD',w:15,t:'money'},{h:'Tristan paid',w:11},{h:'Tristan paid date',w:15,t:'date'}],rows:purchRows},
-    {name:'Sales',cols:[{h:'Order ID',w:16},{h:'Date',w:12,t:'date'},{h:'Customer',w:20},{h:'Status',w:11},{h:'Paid',w:7},{h:'Paid date',w:12,t:'date'},{h:'Item ID',w:20},{h:'Item',w:28},{h:'Qty',w:7,t:'num'},{h:'Price each CAD',w:13,t:'money'},{h:'Line subtotal CAD',w:15,t:'money'},{h:'Discount %',w:10,t:'num'},{h:'Discount CAD',w:12,t:'money'},{h:'Order total CAD',w:14,t:'money'},{h:'Note',w:30}],rows:saleRows},
+    {name:'Sales',cols:[{h:'Order ID',w:16},{h:'Date',w:12,t:'date'},{h:'Customer',w:20},{h:'Status',w:11},{h:'Paid',w:7},{h:'Paid date',w:12,t:'date'},{h:'Item ID',w:20},{h:'Item',w:28},{h:'Qty',w:7,t:'num'},{h:'Price each CAD',w:13,t:'money'},{h:'Line subtotal CAD',w:15,t:'money'},{h:'Discount %',w:10,t:'num'},{h:'Discount CAD',w:12,t:'money'},{h:'Order total CAD',w:14,t:'money'},{h:'Note',w:30},{h:'From location',w:16}],rows:saleRows},
     {name:'Customers',cols:[{h:'Customer',w:24},{h:'Finished sales',w:14,t:'int'},{h:'Paid CAD',w:14,t:'money'},{h:'Owed CAD',w:14,t:'money'},{h:'Open orders',w:12,t:'int'},{h:'Last sale',w:12,t:'date'}],
       rows:cs.map(c=>[c.name,c.sales.filter(s=>ST(s)==='completed').length,r2(c.paid),r2(c.owed),c.sales.filter(s=>ST(s)==='open').length,c.last])},
-    {name:'Inventory',cols:[{h:'Item ID',w:20},{h:'Item',w:28},{h:'Type',w:16},{h:'On hand',w:9,t:'num'},{h:'Pending',w:9,t:'num'},{h:'Available',w:10,t:'num'},{h:'Avg cost CAD',w:13,t:'money'},{h:'Stock value CAD',w:15,t:'money'},{h:'Sale price CAD',w:14,t:'money'},{h:'On order',w:9,t:'num'},{h:'Lent to Tristan',w:14,t:'num'},{h:'Borrowed from Tristan',w:18,t:'num'}],
-      rows:sortedProducts().map(p=>{const s=F.st.get(p.id);return[p.id,label(p),CAT_LABEL[p.category]||'',s.onHand,s.pending,s.available,r2(s.avg),r2(Math.max(0,s.onHand)*s.avg),num(p.price),s.onOrder,s.lentOut,s.borrowIn]})},
-    {name:'Stock adjustments',cols:[{h:'ID',w:16},{h:'Date',w:12,t:'date'},{h:'Item ID',w:20},{h:'Item',w:28},{h:'Qty (+ in / − out)',w:16,t:'num'},{h:'Reason',w:20},{h:'Note',w:30}],
-      rows:[...S.adjustments].sort((a,b)=>String(a.date).localeCompare(String(b.date))).map(a=>[a.id,a.date,a.productId,a.name||label(prod(a.productId)),num(a.qty),REASONS[a.reason]||a.reason,a.note||''])},
+    {name:'Inventory',cols:[{h:'Item ID',w:20},{h:'Item',w:28},{h:'Type',w:16},{h:'On hand',w:9,t:'num'},{h:'Pending',w:9,t:'num'},{h:'Available',w:10,t:'num'},{h:'Avg cost CAD',w:13,t:'money'},{h:'Stock value CAD',w:15,t:'money'},{h:'Sale price CAD',w:14,t:'money'},{h:'On order',w:9,t:'num'},{h:'Lent to Tristan',w:14,t:'num'},{h:'Borrowed from Tristan',w:18,t:'num'},...locs().map(l=>({h:'At '+l.name,w:Math.max(10,l.name.length+5),t:'num'}))],
+      rows:sortedProducts().map(p=>{const s=F.st.get(p.id);return[p.id,label(p),CAT_LABEL[p.category]||'',s.onHand,s.pending,s.available,r2(s.avg),r2(Math.max(0,s.onHand)*s.avg),num(p.price),s.onOrder,s.lentOut,s.borrowIn,...locs().map(l=>atL(s,l.id))]})},
+    {name:'Stock adjustments',cols:[{h:'ID',w:16},{h:'Date',w:12,t:'date'},{h:'Item ID',w:20},{h:'Item',w:28},{h:'Qty (+ in / − out)',w:16,t:'num'},{h:'Reason',w:20},{h:'Note',w:30},{h:'Location',w:16}],
+      rows:[...S.adjustments].sort((a,b)=>String(a.date).localeCompare(String(b.date))).map(a=>[a.id,a.date,a.productId,a.name||label(prod(a.productId)),num(a.qty),REASONS[a.reason]||a.reason,a.note||'',locName(locOf(a))])},
     {name:'Products',cols:[{h:'Item ID',w:20},{h:'Name',w:24},{h:'Strength',w:14},{h:'Type',w:16},{h:'Sale price CAD',w:14,t:'money'}],
       rows:sortedProducts().map(p=>[p.id,p.name,p.strength||'',CAT_LABEL[p.category]||'Peptide',num(p.price)])},
-    {name:'Tristan lending',cols:[{h:'ID',w:16},{h:'Date',w:12,t:'date'},{h:'Direction',w:26},{h:'Item ID',w:20},{h:'Item',w:28},{h:'Qty',w:7,t:'num'},{h:'Type',w:10},{h:'Price each CAD',w:13,t:'money'},{h:'Total CAD',w:12,t:'money'},{h:'Returned',w:10,t:'num'},{h:'Last returned',w:13,t:'date'},{h:'Paid',w:7},{h:'Paid date',w:12,t:'date'},{h:'Note',w:30}],
-      rows:[...(S.loans||[])].sort((a,b)=>String(a.date).localeCompare(String(b.date))).map(l=>{const rs=l.returns||[];return[l.id,l.date,DIR_LABEL[l.dir]||l.dir,l.productId,l.name||label(prod(l.productId)),num(l.qty),l.kind==='buy'?'Purchase':'Trade',l.kind==='buy'?num(l.price):'',l.kind==='buy'?r2(loanAmt(l)):'',l.kind==='buy'?'':loanRet(l),rs.length?rs[rs.length-1].date:'',l.kind==='buy'?(l.paid?'Yes':'No'):'',l.kind==='buy'&&l.paid?l.paidDate||'':'',l.note||'']})},
-    {name:'Inventory counts',cols:[{h:'ID',w:16},{h:'Date',w:12,t:'date'},{h:'Item ID',w:20},{h:'Item',w:28},{h:'Counted',w:9,t:'num'},{h:'Dashboard said',w:14,t:'num'},{h:'Tristan waiting',w:14,t:'num'},{h:'Difference',w:11,t:'num'},{h:'Stock updated',w:13}],
-      rows:[...(S.counts||[])].sort((a,b)=>String(a.date).localeCompare(String(b.date))).map(c=>[c.id,c.date,c.productId,c.name||label(prod(c.productId)),num(c.counted),num(c.expected),num(c.triWaiting),num(c.diff),c.updated?'Yes':'No'])}
+    {name:'Tristan lending',cols:[{h:'ID',w:16},{h:'Date',w:12,t:'date'},{h:'Direction',w:26},{h:'Item ID',w:20},{h:'Item',w:28},{h:'Qty',w:7,t:'num'},{h:'Type',w:10},{h:'Price each CAD',w:13,t:'money'},{h:'Total CAD',w:12,t:'money'},{h:'Returned',w:10,t:'num'},{h:'Last returned',w:13,t:'date'},{h:'Paid',w:7},{h:'Paid date',w:12,t:'date'},{h:'Note',w:30},{h:'Location',w:16}],
+      rows:[...(S.loans||[])].sort((a,b)=>String(a.date).localeCompare(String(b.date))).map(l=>{const rs=l.returns||[];return[l.id,l.date,DIR_LABEL[l.dir]||l.dir,l.productId,l.name||label(prod(l.productId)),num(l.qty),l.kind==='buy'?'Purchase':'Trade',l.kind==='buy'?num(l.price):'',l.kind==='buy'?r2(loanAmt(l)):'',l.kind==='buy'?'':loanRet(l),rs.length?rs[rs.length-1].date:'',l.kind==='buy'?(l.paid?'Yes':'No'):'',l.kind==='buy'&&l.paid?l.paidDate||'':'',l.note||'',locName(locOf(l))]})},
+    {name:'Inventory counts',cols:[{h:'ID',w:16},{h:'Date',w:12,t:'date'},{h:'Item ID',w:20},{h:'Item',w:28},{h:'Counted',w:9,t:'num'},{h:'Dashboard said',w:14,t:'num'},{h:'Tristan waiting',w:14,t:'num'},{h:'Difference',w:11,t:'num'},{h:'Stock updated',w:13},{h:'Location',w:16}],
+      rows:[...(S.counts||[])].sort((a,b)=>String(a.date).localeCompare(String(b.date))).map(c=>[c.id,c.date,c.productId,c.name||label(prod(c.productId)),num(c.counted),num(c.expected),num(c.triWaiting),num(c.diff),c.updated?'Yes':'No',locName(locOf(c))])},
+    {name:'Stock moves',cols:[{h:'ID',w:16},{h:'Date',w:12,t:'date'},{h:'From',w:16},{h:'To',w:16},{h:'Item ID',w:20},{h:'Item',w:28},{h:'Qty',w:7,t:'num'},{h:'Note',w:30}],
+      rows:[...(S.moves||[])].sort((a,b)=>String(a.date).localeCompare(String(b.date))).flatMap(m=>(m.items||[]).map((i,ix)=>[m.id,m.date,locName(m.from),locName(m.to),i.productId,i.name||label(prod(i.productId)),num(i.qty),ix===0?m.note||'':'']))},
+    {name:'Locations',cols:[{h:'Location ID',w:16},{h:'Name',w:24},{h:'Order',w:8,t:'num'},{h:'Main',w:8}],
+      rows:locs().map(l=>[l.id,l.name,num(l.order),l.id===MAIN_LOC?'Yes':''])}
   ];
 }
 async function exportExcel(){let blob;try{blob=NovaXLSX.write(workbook())}catch(e){return toast('Couldn’t create the Excel file')}await saveBlob(blob,'nova-tracker-'+today()+'.xlsx')}
@@ -1394,8 +1527,16 @@ const isNum=v=>v!==''&&v!=null&&Number.isFinite(Number(v));
 const catFrom=v=>{const s=String(v||'').toLowerCase();return s.includes('bac')?'bac':(s.includes('non')||s.includes('suppl')||s.includes('other'))?'other':'peptide'};
 function parseWorkbook(sheets){
   const find=n=>{const k=Object.keys(sheets).find(x=>x.toLowerCase().trim()===n.toLowerCase());return k?sheets[k]:null};
-  const P=[],problems=[],out={products:[],purchases:[],sales:[],adjustments:[],loans:null,counts:null};
+  const P=[],problems=[],out={products:[],purchases:[],sales:[],adjustments:[],loans:null,counts:null,moves:null,locations:null};
   const prob=(sheet,row,msg)=>problems.push({sheet,row,msg});
+  // v4.7 locations: read the Locations sheet if there is one; location columns hold names. Blank = main location (Home), and is not stored.
+  if(find('Locations')){const ls=[];sheetObjects(find('Locations')).forEach(o=>{const name=String(pick(o,'Name')).trim();if(!name)return;let id=String(pick(o,'Location ID')).trim();
+    if(!okId(id))id=/^(y|yes)$/i.test(String(pick(o,'Main')).trim())?MAIN_LOC:uid();if(ls.some(x=>x.id===id))return;ls.push({id,name,order:isNum(pick(o,'Order'))?num(pick(o,'Order')):ls.length,createdAt:Date.now()})});
+    if(ls.length&&!ls.some(x=>x.id===MAIN_LOC))ls.unshift({id:MAIN_LOC,name:'Home',order:-1,createdAt:Date.now()});if(ls.length)out.locations=ls}
+  const locList=()=>out.locations||locs();
+  const locFrom=(o,sheet,...cols)=>{const v=String(pick(o,...cols)).trim();if(!v)return MAIN_LOC;const hit=locList().find(l=>l.name.trim().toLowerCase()===v.toLowerCase()||l.id===v);
+    if(hit)return hit.id;prob(sheet,o._row,`Unknown location “${v}” — counted at ${locList().find(l=>l.id===MAIN_LOC)?.name||'Home'}`);return MAIN_LOC};
+  const withLoc=(r,l)=>{if(l&&l!==MAIN_LOC)r.loc=l;return r};
   const known=new Map(S.products.map(p=>[p.id,{...p}]));
   const byLabel=()=>{const m=new Map();known.forEach(p=>m.set(label(p).toLowerCase(),p.id));return m};
   // products
@@ -1440,23 +1581,28 @@ function parseWorkbook(sheets){
     const stx=String(pick(f,'Status')).toLowerCase(),status=stx.startsWith('o')?'open':stx.startsWith('c')&&stx.includes('anc')?'cancelled':'completed';
     const paid=status==='completed'&&/^(y|yes|true|paid|1)$/i.test(String(pick(f,'Paid')).trim());
     const sub=sum(items,i=>i.qty*i.unitPrice),d=Math.min(100,Math.max(0,num(pick(f,'Discount %')))),disc=sub*d/100;
-    out.sales.push({id:k.startsWith('row')?uid():k,customer,date,note:String(pick(f,'Note')),items,subtotal:r2(sub),discountPct:d,discount:r2(disc),total:r2(sub-disc),
-      status,paid,paidDate:paid?(toISO(pick(f,'Paid date'))||date):null,completedDate:status==='completed'?date:null,createdAt:Date.now()})});
+    out.sales.push(withLoc({id:k.startsWith('row')?uid():k,customer,date,note:String(pick(f,'Note')),items,subtotal:r2(sub),discountPct:d,discount:r2(disc),total:r2(sub-disc),
+      status,paid,paidDate:paid?(toISO(pick(f,'Paid date'))||date):null,completedDate:status==='completed'?date:null,createdAt:Date.now()},locFrom(f,'Sales','From location')))});
   // adjustments
   const RMAP=Object.fromEntries(Object.entries(REASONS).map(([k,v])=>[v.toLowerCase(),k]));
   sheetObjects(find('Stock adjustments')).forEach(o=>{const pid=resolve(o,'Stock adjustments');if(!pid)return;const date=toISO(pick(o,'Date'));if(!date)return prob('Stock adjustments',o._row,'Missing date');
     const q=pick(o,'Qty (+ in / − out)','Qty');if(!isNum(q)||!num(q))return prob('Stock adjustments',o._row,'Qty must be a number like 2 or -2');
     const rs=String(pick(o,'Reason')).toLowerCase().trim();const reason=RMAP[rs]||(REASONS[rs]?rs:(num(q)<0?(rs.includes('pers')?'personal':rs.includes('dam')||rs.includes('lost')?'damaged':'recount'):'added'));
-    out.adjustments.push({id:String(pick(o,'ID')).trim()||uid(),productId:pid,name:label(known.get(pid)),qty:num(q),reason,date,note:String(pick(o,'Note')),createdAt:Date.now()})});
+    out.adjustments.push(withLoc({id:String(pick(o,'ID')).trim()||uid(),productId:pid,name:label(known.get(pid)),qty:num(q),reason,date,note:String(pick(o,'Note')),createdAt:Date.now()},locFrom(o,'Stock adjustments','Location')))});
   // Tristan lending and inventory counts (v4.5). Left alone if the workbook has no such sheet.
   if(find('Tristan lending')){out.loans=[];sheetObjects(find('Tristan lending')).forEach(o=>{const pid=resolve(o,'Tristan lending');if(!pid)return;const date=toISO(pick(o,'Date'));if(!date)return prob('Tristan lending',o._row,'Missing date');
     const q=num(pick(o,'Qty'));if(!(q>0))return prob('Tristan lending',o._row,'Qty must be above 0');const buy=/purch|buy/i.test(String(pick(o,'Type')));
     const l={id:String(pick(o,'ID')).trim()||uid(),dir:/borrowed from tristan|^i /i.test(String(pick(o,'Direction')))?'in':'out',productId:pid,name:label(known.get(pid)),qty:q,kind:buy?'buy':'trade',date,note:String(pick(o,'Note')),createdAt:Date.now()};
     if(buy){l.price=r2(num(pick(o,'Price each CAD')));l.paid=/^(y|yes)$/i.test(String(pick(o,'Paid')).trim());l.paidDate=l.paid?(toISO(pick(o,'Paid date'))||date):null}
     else{const r=Math.min(q,num(pick(o,'Returned')));l.returns=r>0?[{date:toISO(pick(o,'Last returned'))||date,qty:r}]:[]}
-    out.loans.push(l)})}
+    out.loans.push(withLoc(l,locFrom(o,'Tristan lending','Location')))})}
   if(find('Inventory counts')){out.counts=[];sheetObjects(find('Inventory counts')).forEach(o=>{const pid=resolve(o,'Inventory counts');if(!pid)return;const date=toISO(pick(o,'Date'));if(!date)return prob('Inventory counts',o._row,'Missing date');
-    out.counts.push({id:String(pick(o,'ID')).trim()||uid(),date,productId:pid,name:label(known.get(pid)),counted:num(pick(o,'Counted')),expected:num(pick(o,'Dashboard said')),triWaiting:num(pick(o,'Tristan waiting')),diff:num(pick(o,'Difference')),updated:/^(y|yes)$/i.test(String(pick(o,'Stock updated')).trim()),createdAt:Date.now()})})}
+    out.counts.push(withLoc({id:String(pick(o,'ID')).trim()||uid(),date,productId:pid,name:label(known.get(pid)),counted:num(pick(o,'Counted')),expected:num(pick(o,'Dashboard said')),triWaiting:num(pick(o,'Tristan waiting')),diff:num(pick(o,'Difference')),updated:/^(y|yes)$/i.test(String(pick(o,'Stock updated')).trim()),createdAt:Date.now()},locFrom(o,'Inventory counts','Location')))})}
+  if(find('Stock moves')){out.moves=[];const mg=new Map();sheetObjects(find('Stock moves')).forEach(o=>{const k=String(pick(o,'ID')).trim()||('row'+o._row);if(!mg.has(k))mg.set(k,[]);mg.get(k).push(o)});
+    mg.forEach((rows,k)=>{const f=rows[0],date=toISO(pick(f,'Date'));if(!date)return prob('Stock moves',f._row,'Missing date');
+      const from=locFrom(f,'Stock moves','From'),to=locFrom(f,'Stock moves','To');if(from===to)return prob('Stock moves',f._row,'From and To are the same — move skipped');
+      const items=[];rows.forEach(o=>{const pid=resolve(o,'Stock moves');const q=num(pick(o,'Qty'));if(pid&&q>0)items.push({productId:pid,name:label(known.get(pid)),qty:q})});
+      if(items.length)out.moves.push({id:k.startsWith('row')?uid():k,date,from,to,items,note:String(pick(f,'Note')),createdAt:Date.now()})})}
   if(!find('Purchases')&&!find('Sales')&&!find('Products'))problems.unshift({sheet:'—',row:'',msg:'This workbook doesn’t have Purchases, Sales or Products sheets. Export from the app first to see the layout.'});
   return{...out,problems};
 }
@@ -1467,7 +1613,7 @@ async function startImportExcel(file){
 function openImport(){
   openSheet('Import from Excel',()=>{const I=IMP;const nothing=!I.purchases.length&&!I.sales.length&&!I.adjustments.length&&!I.products.length;
   body().innerHTML=`<div class="note">${esc(I.file)}</div>
-  <div class="okbox"><b>Found in the file</b><ul><li>${plural(I.purchases.length,'purchase order')}</li><li>${plural(I.sales.length,'sale')} (${I.sales.filter(s=>s.status==='open').length} open, ${I.sales.filter(s=>s.status==='completed'&&!isPaid(s)).length} unpaid)</li><li>${plural(I.adjustments.length,'stock adjustment')}</li>${I.loans?`<li>${plural(I.loans.length,'lending record')} with ${PARTNER}</li>`:''}${I.counts?`<li>${plural(I.counts.length,'inventory count')}</li>`:''}<li>${plural(I.products.length,'product')}</li></ul></div>
+  <div class="okbox"><b>Found in the file</b><ul><li>${plural(I.purchases.length,'purchase order')}</li><li>${plural(I.sales.length,'sale')} (${I.sales.filter(s=>s.status==='open').length} open, ${I.sales.filter(s=>s.status==='completed'&&!isPaid(s)).length} unpaid)</li><li>${plural(I.adjustments.length,'stock adjustment')}</li>${I.loans?`<li>${plural(I.loans.length,'lending record')} with ${PARTNER}</li>`:''}${I.counts?`<li>${plural(I.counts.length,'inventory count')}</li>`:''}${I.moves?`<li>${plural(I.moves.length,'stock move')}</li>`:''}${I.locations?`<li>${plural(I.locations.length,'location')}</li>`:''}<li>${plural(I.products.length,'product')}</li></ul></div>
   ${I.problems.length?`<div class="warnbox"><b>${plural(I.problems.length,'problem')} found — those rows will be skipped</b><ul class="problems">${I.problems.slice(0,80).map(p=>`<li>${esc(p.sheet)}${p.row?` · row ${p.row}`:''}: ${esc(p.msg)}</li>`).join('')}</ul></div>`:''}
   <h2>How to import</h2>
   <label class="radio"><input type="radio" name="impmode" value="replace" ${I.mode==='replace'?'checked':''}><span><b>Replace everything</b><small>Your purchases, sales and adjustments become exactly what’s in this file. Best for restoring a backup.</small></span></label>
@@ -1480,13 +1626,15 @@ function applyImport(){
   const I=IMP;if(!I)return;
   I.products.forEach(p=>{const i=S.products.findIndex(x=>x.id===p.id);if(i>=0)S.products[i]={...S.products[i],...p};else S.products.push(p)});
   let added={p:0,s:0,a:0},skipped=0;
-  if(I.mode==='replace'){S.purchases=I.purchases;S.sales=I.sales;S.adjustments=I.adjustments;if(I.loans&&LOADED.has('loans'))S.loans=I.loans;if(I.counts&&LOADED.has('counts'))S.counts=I.counts;added={p:I.purchases.length,s:I.sales.length,a:I.adjustments.length}}
+  if(I.mode==='replace'){S.purchases=I.purchases;S.sales=I.sales;S.adjustments=I.adjustments;if(I.loans&&LOADED.has('loans'))S.loans=I.loans;if(I.counts&&LOADED.has('counts'))S.counts=I.counts;if(I.moves&&LOADED.has('moves'))S.moves=I.moves;if(I.locations&&LOADED.has('locations'))S.locations=I.locations;added={p:I.purchases.length,s:I.sales.length,a:I.adjustments.length}}
   else{const has=(c,id)=>S[c].some(x=>x.id===id);
     I.purchases.forEach(x=>{if(has('purchases',x.id))skipped++;else{S.purchases.push(x);added.p++}});
     I.sales.forEach(x=>{if(has('sales',x.id))skipped++;else{S.sales.push(x);added.s++}});
     I.adjustments.forEach(x=>{if(has('adjustments',x.id))skipped++;else{S.adjustments.push(x);added.a++}});
     if(LOADED.has('loans'))(I.loans||[]).forEach(x=>{if(has('loans',x.id))skipped++;else S.loans.push(x)});
-    if(LOADED.has('counts'))(I.counts||[]).forEach(x=>{if(has('counts',x.id))skipped++;else S.counts.push(x)})}
+    if(LOADED.has('counts'))(I.counts||[]).forEach(x=>{if(has('counts',x.id))skipped++;else S.counts.push(x)});
+    if(LOADED.has('locations')&&(I.locations||[]).some(x=>!locIds().includes(x.id))){const L=ownLocs();(I.locations||[]).forEach(x=>{if(!L.some(y=>y.id===x.id))L.push(x)})}
+    if(LOADED.has('moves'))(I.moves||[]).forEach(x=>{if(has('moves',x.id))skipped++;else S.moves.push(x)})}
   commit();closeSheet();toast(`Imported ${added.p} purchases, ${added.s} sales, ${added.a} adjustments${skipped?` · ${skipped} already there`:''}`);
 }
 
@@ -1518,6 +1666,20 @@ document.addEventListener('click',e=>{
     case 'adjust':openAdjust();break;
     case 'add-item':openAddItem();break;
     case 'product':openAdjust(b.dataset.id);break;
+    case 'inv-loc':S.invLoc=b.dataset.v;keepLoc('nova-inv-loc',S.invLoc);render();break;
+    case 'mv-open':openMove(b.dataset.id||'');break;
+    case 'mv-from':{const v=b.dataset.v;if(v===MV.to)MV.to=MV.from;MV.from=v;renderMV();break}
+    case 'mv-to':{const v=b.dataset.v;if(v===MV.from)MV.from=MV.to;MV.to=v;renderMV();break}
+    case 'mv-max':{const s=stats().get(MV.pick);MV.qty=String(Math.max(0,atL(s,MV.from)-mvNeed(MV.pick)));renderMV();break}
+    case 'mv-add':{const q=num(MV.qty);if(!MV.pick)return;if(!(q>0)||Math.round(q)!==q)return toast('Enter a whole number');
+      const have=atL(stats().get(MV.pick),MV.from)-mvNeed(MV.pick);if(q>have)return toast(have>0?`Only ${have} at ${locName(MV.from)}`:`None at ${locName(MV.from)}`);
+      const ex=MV.lines.find(l=>l.pid===MV.pick);if(ex)ex.qty=String(num(ex.qty)+q);else MV.lines.push({pid:MV.pick,qty:String(q)});MV.pick='';MV.qty='1';renderMV();break}
+    case 'mv-rm':MV.lines.splice(i,1);renderMV();break;
+    case 'mv-save':saveMV();break;
+    case 'loc-open':openLocs();break;
+    case 'lc-save':saveLCNames();break;
+    case 'lc-add':addLC();break;
+    case 'lc-del':{if(!armed(b,'Tap again to remove'))return;delLC(b.dataset.id);break}
     case 'invF':S.invF=b.dataset.v;document.querySelectorAll('[data-act="invF"]').forEach(c=>c.setAttribute('aria-pressed',c.dataset.v===S.invF));$('#inv-list').innerHTML=invList();break;
     case 'del':{if(!armed(b,'Tap again to delete'))return;const col=b.dataset.col,id=b.dataset.id;S[col]=S[col].filter(x=>x.id!==id);commit();toast('Deleted');if(col==='products')closeSheet();break}
     case 'pf-add':PF.lines.push(newLine());renderPF();break;
@@ -1547,6 +1709,7 @@ document.addEventListener('click',e=>{
     case 'loan-edit':openLoan(null,b.dataset.id);break;
     case 'ln-set':LN[b.dataset.k]=b.dataset.v;renderLN();break;
     case 'ln-paid':LN.paid=b.dataset.v==='true';renderLN();break;
+    case 'ln-loc':LN.loc=b.dataset.v;keepLoc('nova-loan-loc',LN.loc);renderLN();break;
     case 'ln-save':saveLN();break;
     case 'loan-pay':{const l=(S.loans||[]).find(x=>x.id===b.dataset.id);if(l){l.paid=true;l.paidDate=today();commit();toast(`Marked paid · ${cad(loanAmt(l))}`)}break}
     case 'loan-unpay':{if(!armed(b,'Tap again'))return;const l=(S.loans||[]).find(x=>x.id===b.dataset.id);if(l){l.paid=false;l.paidDate=null;commit();toast('Marked unpaid')}break}
@@ -1557,6 +1720,8 @@ document.addEventListener('click',e=>{
     case 'ct-yes':saveCT(true);break;
     case 'ct-no':saveCT(false);break;
     case 'ct-back':CT.step='count';renderCT();break;
+    case 'ct-loc':CT.loc=b.dataset.v;S.cntLoc=CT.loc;keepLoc('nova-cnt-loc',CT.loc);render();renderCT();break;
+    case 'cnt-loc':S.cntLoc=b.dataset.v;keepLoc('nova-cnt-loc',S.cntLoc);render();break;
     case 'pa-open':openPurchAdj(b.dataset.id);break;
     case 'pa-save':savePA();break;
     case 'adj-cadd':{const o=adjObj();if(o){o.credits.push({amt:'',cur:o===PF?(PF.lines.some(l=>l.cur==='USD')?'USD':'CAD'):'USD',note:''});PA?renderPA():renderPF();const el=$('#adj-amt-'+(o.credits.length-1));el&&el.focus()}break}
@@ -1573,6 +1738,7 @@ document.addEventListener('click',e=>{
       if(ex)ex.qty=String(num(ex.qty)+q);else SF.lines.push({pid:SF.pick,qty:String(q),price:SF.price||'0'});
       SF.pick='';SF.qty='1';SF.price='';renderSF();break}
     case 'sf-rm':SF.lines.splice(i,1);renderSF();break;
+    case 'sf-loc':SF.loc=b.dataset.v;keepLoc('nova-sale-loc',SF.loc);renderSF();break;
     case 'sf-disc':SF.discount=b.dataset.v;renderSF();break;
     case 'sf-open':saveSF('open');break;
     case 'sf-finish':saveSF('finish');break;
@@ -1581,6 +1747,7 @@ document.addEventListener('click',e=>{
     case 'sf-paid-back':renderSF();break;
     case 'sf-cancel':{if(!armed(b,'Tap again to cancel this order'))return;const s=find(SF.id);if(s){s.status='cancelled';s.cancelledDate=today();commit();toast('Order cancelled · items back in stock');closeSheet()}break}
     case 'af-dir':AF.dir=b.dataset.v;renderAF();break;
+    case 'af-loc':AF.loc=b.dataset.v;renderAF();break;
     case 'af-save':saveAF();break;
     case 'pe-save':savePE();break;
     case 'pe-photo-reset':delete S.photos[AF.pid];commit();renderAF();toast('Photo updated');break;
@@ -1596,7 +1763,11 @@ document.addEventListener('input',e=>{
   if(TH&&d.th){TH[d.th]=t.value;const el=$('#th-totals');if(el)el.innerHTML=thTotals(thCalc());return}
   if(LN&&d.ln&&d.ln!=='pid'){LN[d.ln]=t.value;const el=$('#ln-totals');if(el)el.innerHTML=lnTotals();return}
   if(RT&&d.rt){RT[d.rt]=t.value;return}
-  if(CT&&d.ct){CT[d.ct]=t.value;if(d.ct==='counted'){const el=$('#ct-diff');if(el)el.innerHTML=ctDiff(shelf(CT.pid))}return}
+  if(MV&&d.mv&&d.mv!=='pick'){MV[d.mv]=t.value;return}
+  if(MV&&d.mvl){MV.lines[+d.i][d.mvl]=t.value;const btn=document.querySelector('[data-act="mv-save"]');if(btn)btn.textContent=`Move ${plural(sum(MV.lines,l=>l.qty),'item')} to ${locName(MV.to)}`;return}
+  if(LC&&d.lc){LC.names[d.lc]=t.value;return}
+  if(LC&&d.lcadd){LC.add=t.value;return}
+  if(CT&&d.ct){CT[d.ct]=t.value;if(d.ct==='counted'){const el=$('#ct-diff');if(el)el.innerHTML=ctDiff(shelf(CT.pid,CT.loc))}return}
   if(t.id==='clear-confirm'){$('#clear-go').disabled=t.value.trim().toUpperCase()!=='DELETE';return}
   if(d.ni&&NI){NI[d.ni]=t.value;return}
   if(d.adj&&adjObj()){adjObj()[d.adj]=t.value;PA?updatePA():updatePF();return}
@@ -1613,6 +1784,7 @@ document.addEventListener('change',async e=>{
   if(t.name==='impmode'&&IMP){IMP.mode=t.value;return}
   if(PF&&d.pfl==='pid'){const i=+d.i;if(t.value==='__new'){NI={line:i,name:'',strength:'',category:'peptide',price:'',photo:null};renderPF();return}const o=PF.lines[i];PF.lines[i]=Object.assign(newLine(t.value),{qty:o.qty,cost:o.cost,for:o.for||'me',paid:o.paid!==false,recv:o.recv??'0'});renderPF();return}
   if(LN&&d.ln==='pid'){LN.pid=t.value;renderLN();return}
+  if(MV&&d.mv==='pick'){MV.pick=t.value;MV.qty='1';renderMV();return}
   if(SF&&d.sf==='pick'){SF.pick=t.value;const p=prod(t.value);SF.price=p&&num(p.price)?String(p.price):'';renderSF();return}
   if(AF&&d.af==='pid'){AF.pid=t.value;AF.edit=null;renderAF();return}
   if(AF&&d.af==='reason'){AF.reason=t.value;return}
@@ -1630,12 +1802,12 @@ window.addEventListener('hashchange',route);
 /* ---------- storage: your Firebase database (Firestore, via cloud.js) ----------
    Rules (Conan, 2026-10-29): opening the app never writes anything. Records are saved exactly as entered;
    a save writes only the records that changed. Nothing is migrated, topped up or "fixed" on load. */
-const COLS=['products','purchases','sales','adjustments','loans','counts'];
-/* The app is ready once the original four collections and photos are in. loans and counts (v4.5) load alongside;
+const COLS=['products','purchases','sales','adjustments','loans','counts','moves','locations'];
+/* The app is ready once the original four collections and photos are in. loans and counts (v4.5), moves and locations (v4.7) load alongside;
    a collection is only ever saved after it has loaded, so nothing can be overwritten by an empty list. */
 const CORE=['products','purchases','sales','adjustments'];
 let DB=null,DL=null;
-const SYNC={products:new Map(),purchases:new Map(),sales:new Map(),adjustments:new Map(),loans:new Map(),counts:new Map(),photos:new Map(),fx:null,meta:null};
+const SYNC={products:new Map(),purchases:new Map(),sales:new Map(),adjustments:new Map(),loans:new Map(),counts:new Map(),moves:new Map(),locations:new Map(),photos:new Map(),fx:null,meta:null};
 const LOADED=new Set();
 const canon=v=>JSON.stringify(v,(k,x)=>x&&typeof x==='object'&&!Array.isArray(x)?Object.keys(x).sort().reduce((o,kk)=>(o[kk]=x[kk],o),{}):x);
 const clone=v=>JSON.parse(JSON.stringify(v));
@@ -1702,7 +1874,7 @@ function showFile(blob,name){
     :`<div class="banner">Couldn’t download ${esc(name)} here. Try again from Chrome.</div>`});
 }
 function exportBackup(){
-  return saveBlob(new Blob([JSON.stringify({version:3,exportedAt:new Date().toISOString(),cleared:S.cleared,products:S.products,purchases:S.purchases,sales:S.sales,adjustments:S.adjustments,loans:S.loans,counts:S.counts,fx:S.fx,photos:S.photos},null,1)],{type:'application/json'}),'nova-dashboard-backup-'+today()+'.json');
+  return saveBlob(new Blob([JSON.stringify({version:3,exportedAt:new Date().toISOString(),cleared:S.cleared,products:S.products,purchases:S.purchases,sales:S.sales,adjustments:S.adjustments,loans:S.loans,counts:S.counts,moves:S.moves,locations:S.locations,fx:S.fx,photos:S.photos},null,1)],{type:'application/json'}),'nova-dashboard-backup-'+today()+'.json');
 }
 let FX_STORED=null,FX_LIVE=null;
 /* Use the rate he saved himself today; otherwise the live rate. The live rate is never written. */
