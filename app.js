@@ -111,8 +111,9 @@ function stats(excludeSaleId){
     if(r>=u){s.bought+=u;s.cost+=c}else{s.bought+=r;s.cost+=u?c*r/u:0;s.onOrder+=u-r;s.orderCost+=u?c*(u-r)/u:0}
     s.at[MAIN_LOC]=num(s.at[MAIN_LOC])+r}));
   const add=(s,l,q)=>{s.at[l]=num(s.at[l])+q};
-  (S.loans||[]).forEach(l=>{const s=g(l.productId),q=num(l.qty),lc=locOf(l);
-    add(s,lc,l.dir==='out'?-(l.kind==='buy'?q:loanLeft(l)):(l.kind==='buy'?q:loanLeft(l)));
+  (S.loans||[]).forEach(l=>{const s=g(l.productId),q=num(l.qty),lc=locOf(l),sg=l.dir==='out'?-1:1;
+    // v4.8: each trade return goes to (or comes from) the location chosen when it was logged; none chosen = the loan's location
+    if(l.kind==='buy')add(s,lc,sg*q);else{const left=loanLeft(l);add(s,lc,sg*(left+loanRet(l)));(l.returns||[]).forEach(r=>add(s,r.loc||lc,-sg*num(r.qty)))}
     if(l.dir==='out'){if(l.kind==='buy'){s.sold+=q;s.triSold+=q;if(l.paid){s.soldPaid+=q;s.revPaid+=loanAmt(l);s.triSoldPaid+=q;s.triRev+=loanAmt(l)}}else s.lentOut+=loanLeft(l)}
     else{if(l.kind==='buy'){s.bought+=q;s.cost+=loanAmt(l);s.triBought+=q}else s.borrowIn+=loanLeft(l)}});
   S.sales.forEach(sa=>{const st=ST(sa);if(st==='cancelled')return;const f=1-num(sa.discountPct)/100;
@@ -522,7 +523,7 @@ function loanRow(l){
   else{stat=left?`<span class="pill open">${ret?`${ret} of ${q} returned · `:''}${left} owed back</span>`:'<span class="pill paid">All returned</span>';
     if(left)acts=`<button class="btn teal sm" data-act="ret-open" data-id="${esc(l.id)}">${l.dir==='out'?`${PARTNER} returned some`:`I returned some`}</button>`}
   return `<div class="sale"><div class="sale-h"><span>${esc(fmtDate(l.date))} · ${esc(DIR_LABEL[l.dir]||'')}</span><span class="money">${l.kind==='buy'?cad(loanAmt(l)):plural(q,'vial')}</span></div>
-    <div class="sale-items">${q} × ${esc(p?label(p):l.name||'Unknown item')} · ${l.kind==='buy'?`bought at ${cad(l.price)} each`:'trade · give back the same'}${multiLoc()?` · ${l.dir==='out'?'from':'into'} ${esc(locName(locOf(l)))}`:''}${(l.returns||[]).length?`<br><small class="note">Returned: ${(l.returns||[]).map(r=>`${num(r.qty)} on ${esc(fmtDate(r.date))}`).join(', ')}</small>`:''}${l.note?`<br><small class="note">${esc(l.note)}</small>`:''}</div>
+    <div class="sale-items">${q} × ${esc(p?label(p):l.name||'Unknown item')} · ${l.kind==='buy'?`bought at ${cad(l.price)} each`:'trade · give back the same'}${multiLoc()?` · ${l.dir==='out'?'from':'into'} ${esc(locName(locOf(l)))}`:''}${(l.returns||[]).length?`<br><small class="note">Returned: ${(l.returns||[]).map(r=>`${num(r.qty)} on ${esc(fmtDate(r.date))}${multiLoc()?` → ${esc(locName(r.loc||locOf(l)))}`:''}`).join(', ')}</small>`:''}${l.note?`<br><small class="note">${esc(l.note)}</small>`:''}</div>
     <div class="sale-actions">${stat}${acts}<span style="flex:1"></span><button class="btn sm" data-act="loan-edit" data-id="${esc(l.id)}">Edit</button><button class="btn danger sm" data-act="del" data-col="loans" data-id="${esc(l.id)}">Delete</button></div></div>`;
 }
 /* hand over to Tristan: asks how many vials are being labelled */
@@ -609,15 +610,20 @@ function saveLN(){if(!LOADED.has('loans'))return toast('Still loading — try ag
   else doc.returns=ex&&ex.returns?ex.returns:[];
   if(ex){Object.keys(ex).forEach(k=>delete ex[k]);Object.assign(ex,doc)}else S.loans.push(doc);
   commit();closeSheet();toast('Saved')}
-function openRet(id){const l=(S.loans||[]).find(x=>x.id===id);if(!l)return;RT={id,qty:String(loanLeft(l)),date:today()};
-  openSheet(l.dir==='out'?`${PARTNER} returned vials`:`I returned vials`,()=>{body().innerHTML=`<div class="note">${num(l.qty)} × ${esc(label(prod(l.productId)))} · ${loanLeft(l)} still owed back</div>
+function openRet(id){const l=(S.loans||[]).find(x=>x.id===id);if(!l)return;RT={id,qty:String(loanLeft(l)),date:today(),loc:okLoc(locOf(l))?locOf(l):MAIN_LOC};
+  openSheet(l.dir==='out'?`${PARTNER} returned vials`:`I returned vials`,renderRT)}
+function renderRT(){const l=(S.loans||[]).find(x=>x.id===RT.id);if(!l)return closeSheet();const here=esc(locName(RT.loc));
+  body().innerHTML=`<div class="note">${num(l.qty)} × ${esc(label(prod(l.productId)))} · ${loanLeft(l)} still owed back</div>
+  ${multiLoc()?`<h2>${l.dir==='out'?'Where are you putting them?':'Where are you taking them from?'}</h2>${locSeg('rt-loc',RT.loc)}${l.dir==='in'?`<div class="note">${Math.max(0,atL(stats().get(l.productId),RT.loc))} at ${here}</div>`:''}`:''}
   <div class="grid2"><label class="field"><span>Vials returned</span><input id="rt-qty" data-rt="qty" inputmode="numeric" value="${esc(RT.qty)}"></label>
   <label class="field"><span>Date</span><input type="date" id="rt-date" data-rt="date" value="${esc(RT.date)}"></label></div>
-  <div class="note">${l.dir==='out'?`Returned vials go back into your stock${multiLoc()?` at ${esc(locName(locOf(l)))}`:''}.`:`Returned vials come out of your stock${multiLoc()?` at ${esc(locName(locOf(l)))}`:''}.`}</div>
-  <button class="btn primary block" data-act="rt-save">Save</button>`})}
+  <div class="note">${l.dir==='out'?`Returned vials go back into your stock${multiLoc()?` at ${here}`:''}.`:`Returned vials come out of your stock${multiLoc()?` at ${here}`:''}.`}</div>
+  <button class="btn primary block" data-act="rt-save">Save</button>`}
 function saveRT(){const l=(S.loans||[]).find(x=>x.id===RT.id);if(!l)return closeSheet();const q=num(RT.qty);
   if(!(q>0)||Math.round(q)!==q)return toast('Enter a whole number of vials');if(q>loanLeft(l))return toast(`Only ${loanLeft(l)} owed back`);
-  l.returns=[...(l.returns||[]),{date:RT.date||today(),qty:q}];commit();closeSheet();toast(loanLeft(l)?`${loanLeft(l)} still owed back`:'All returned')}
+  if(l.dir==='in'&&multiLoc()&&q>atL(stats().get(l.productId),RT.loc))return toast(`Only ${Math.max(0,atL(stats().get(l.productId),RT.loc))} at ${locName(RT.loc)}`);
+  const loc=okLoc(RT.loc)?RT.loc:MAIN_LOC;l.returns=[...(l.returns||[]),{date:RT.date||today(),qty:q,loc}];commit();closeSheet();
+  toast((multiLoc()?`${q} ${l.dir==='out'?'into':'from'} ${locName(loc)} · `:'')+(loanLeft(l)?`${loanLeft(l)} still owed back`:'All returned'))}
 
 /* ---------- Inventory check: count the shelf and compare (v4.5) ---------- */
 let CT=null;
@@ -1495,8 +1501,8 @@ function workbook(){
       rows:[...S.adjustments].sort((a,b)=>String(a.date).localeCompare(String(b.date))).map(a=>[a.id,a.date,a.productId,a.name||label(prod(a.productId)),num(a.qty),REASONS[a.reason]||a.reason,a.note||'',locName(locOf(a))])},
     {name:'Products',cols:[{h:'Item ID',w:20},{h:'Name',w:24},{h:'Strength',w:14},{h:'Type',w:16},{h:'Sale price CAD',w:14,t:'money'}],
       rows:sortedProducts().map(p=>[p.id,p.name,p.strength||'',CAT_LABEL[p.category]||'Peptide',num(p.price)])},
-    {name:'Tristan lending',cols:[{h:'ID',w:16},{h:'Date',w:12,t:'date'},{h:'Direction',w:26},{h:'Item ID',w:20},{h:'Item',w:28},{h:'Qty',w:7,t:'num'},{h:'Type',w:10},{h:'Price each CAD',w:13,t:'money'},{h:'Total CAD',w:12,t:'money'},{h:'Returned',w:10,t:'num'},{h:'Last returned',w:13,t:'date'},{h:'Paid',w:7},{h:'Paid date',w:12,t:'date'},{h:'Note',w:30},{h:'Location',w:16}],
-      rows:[...(S.loans||[])].sort((a,b)=>String(a.date).localeCompare(String(b.date))).map(l=>{const rs=l.returns||[];return[l.id,l.date,DIR_LABEL[l.dir]||l.dir,l.productId,l.name||label(prod(l.productId)),num(l.qty),l.kind==='buy'?'Purchase':'Trade',l.kind==='buy'?num(l.price):'',l.kind==='buy'?r2(loanAmt(l)):'',l.kind==='buy'?'':loanRet(l),rs.length?rs[rs.length-1].date:'',l.kind==='buy'?(l.paid?'Yes':'No'):'',l.kind==='buy'&&l.paid?l.paidDate||'':'',l.note||'',locName(locOf(l))]})},
+    {name:'Tristan lending',cols:[{h:'ID',w:16},{h:'Date',w:12,t:'date'},{h:'Direction',w:26},{h:'Item ID',w:20},{h:'Item',w:28},{h:'Qty',w:7,t:'num'},{h:'Type',w:10},{h:'Price each CAD',w:13,t:'money'},{h:'Total CAD',w:12,t:'money'},{h:'Returned',w:10,t:'num'},{h:'Last returned',w:13,t:'date'},{h:'Paid',w:7},{h:'Paid date',w:12,t:'date'},{h:'Note',w:30},{h:'Location',w:16},{h:'Returned where',w:22}],
+      rows:[...(S.loans||[])].sort((a,b)=>String(a.date).localeCompare(String(b.date))).map(l=>{const rs=l.returns||[];return[l.id,l.date,DIR_LABEL[l.dir]||l.dir,l.productId,l.name||label(prod(l.productId)),num(l.qty),l.kind==='buy'?'Purchase':'Trade',l.kind==='buy'?num(l.price):'',l.kind==='buy'?r2(loanAmt(l)):'',l.kind==='buy'?'':loanRet(l),rs.length?rs[rs.length-1].date:'',l.kind==='buy'?(l.paid?'Yes':'No'):'',l.kind==='buy'&&l.paid?l.paidDate||'':'',l.note||'',locName(locOf(l)),l.kind==='buy'?'':(()=>{const m={};rs.forEach(r=>{const k=r.loc||locOf(l);m[k]=(m[k]||0)+num(r.qty)});return Object.entries(m).map(([k,q])=>`${q} × ${locName(k)}`).join('; ')})()]})},
     {name:'Inventory counts',cols:[{h:'ID',w:16},{h:'Date',w:12,t:'date'},{h:'Item ID',w:20},{h:'Item',w:28},{h:'Counted',w:9,t:'num'},{h:'Dashboard said',w:14,t:'num'},{h:'Tristan waiting',w:14,t:'num'},{h:'Difference',w:11,t:'num'},{h:'Stock updated',w:13},{h:'Location',w:16}],
       rows:[...(S.counts||[])].sort((a,b)=>String(a.date).localeCompare(String(b.date))).map(c=>[c.id,c.date,c.productId,c.name||label(prod(c.productId)),num(c.counted),num(c.expected),num(c.triWaiting),num(c.diff),c.updated?'Yes':'No',locName(locOf(c))])},
     {name:'Stock moves',cols:[{h:'ID',w:16},{h:'Date',w:12,t:'date'},{h:'From',w:16},{h:'To',w:16},{h:'Item ID',w:20},{h:'Item',w:28},{h:'Qty',w:7,t:'num'},{h:'Note',w:30}],
@@ -1594,7 +1600,11 @@ function parseWorkbook(sheets){
     const q=num(pick(o,'Qty'));if(!(q>0))return prob('Tristan lending',o._row,'Qty must be above 0');const buy=/purch|buy/i.test(String(pick(o,'Type')));
     const l={id:String(pick(o,'ID')).trim()||uid(),dir:/borrowed from tristan|^i /i.test(String(pick(o,'Direction')))?'in':'out',productId:pid,name:label(known.get(pid)),qty:q,kind:buy?'buy':'trade',date,note:String(pick(o,'Note')),createdAt:Date.now()};
     if(buy){l.price=r2(num(pick(o,'Price each CAD')));l.paid=/^(y|yes)$/i.test(String(pick(o,'Paid')).trim());l.paidDate=l.paid?(toISO(pick(o,'Paid date'))||date):null}
-    else{const r=Math.min(q,num(pick(o,'Returned')));l.returns=r>0?[{date:toISO(pick(o,'Last returned'))||date,qty:r}]:[]}
+    else{const r=Math.min(q,num(pick(o,'Returned'))),rd=toISO(pick(o,'Last returned'))||date,lc=locFrom(o,'Tristan lending','Location');
+      const parts=String(pick(o,'Returned where')).split(';').map(x=>x.trim()).filter(Boolean).map(x=>{const m=x.match(/^(\d+)\s*×\s*(.+)$/);return m?{qty:+m[1],name:m[2].trim()}:null}).filter(Boolean);
+      const sumP=parts.reduce((t,x)=>t+x.qty,0);
+      if(parts.length&&sumP===r)l.returns=parts.map(x=>{const hit=locList().find(y=>y.name.trim().toLowerCase()===x.name.toLowerCase());const rr={date:rd,qty:x.qty};const id=hit?hit.id:lc;if(id!==lc)rr.loc=id;return rr});
+      else l.returns=r>0?[{date:rd,qty:r}]:[]}
     out.loans.push(withLoc(l,locFrom(o,'Tristan lending','Location')))})}
   if(find('Inventory counts')){out.counts=[];sheetObjects(find('Inventory counts')).forEach(o=>{const pid=resolve(o,'Inventory counts');if(!pid)return;const date=toISO(pick(o,'Date'));if(!date)return prob('Inventory counts',o._row,'Missing date');
     out.counts.push(withLoc({id:String(pick(o,'ID')).trim()||uid(),date,productId:pid,name:label(known.get(pid)),counted:num(pick(o,'Counted')),expected:num(pick(o,'Dashboard said')),triWaiting:num(pick(o,'Tristan waiting')),diff:num(pick(o,'Difference')),updated:/^(y|yes)$/i.test(String(pick(o,'Stock updated')).trim()),createdAt:Date.now()},locFrom(o,'Inventory counts','Location')))})}
@@ -1709,6 +1719,7 @@ document.addEventListener('click',e=>{
     case 'loan-edit':openLoan(null,b.dataset.id);break;
     case 'ln-set':LN[b.dataset.k]=b.dataset.v;renderLN();break;
     case 'ln-paid':LN.paid=b.dataset.v==='true';renderLN();break;
+    case 'rt-loc':RT.loc=b.dataset.v;renderRT();break;
     case 'ln-loc':LN.loc=b.dataset.v;keepLoc('nova-loan-loc',LN.loc);renderLN();break;
     case 'ln-save':saveLN();break;
     case 'loan-pay':{const l=(S.loans||[]).find(x=>x.id===b.dataset.id);if(l){l.paid=true;l.paidDate=today();commit();toast(`Marked paid · ${cad(loanAmt(l))}`)}break}
@@ -1848,10 +1859,27 @@ function subscribe(){
   DB.doc('settings/fx').onSnapshot(d=>{FX_STORED=d.exists?clone(d.data()):null;pickFx()},()=>{});
   DB.doc('settings/meta').onSnapshot(d=>{const m=d.exists?d.data():null;S.cleared=!!m?.cleared;SYNC.meta=m?canon({cleared:!!m.cleared}):null},()=>{});
 }
+/* v4.8: a new photo keeps the whole item (no square crop), the background is brightened to white, and the item is centred. */
 function shrinkPhoto(file){return new Promise((res,rej)=>{const url=URL.createObjectURL(file);const im=new Image();
-  im.onload=()=>{const side=Math.min(im.width,im.height),c=document.createElement('canvas');c.width=c.height=360;
-    c.getContext('2d').drawImage(im,(im.width-side)/2,(im.height-side)/2,side,side,0,0,360,360);URL.revokeObjectURL(url);res(c.toDataURL('image/jpeg',0.8))};
+  im.onload=()=>{URL.revokeObjectURL(url);try{res(tidyPhoto(im))}catch(_){rej()}};
   im.onerror=()=>{URL.revokeObjectURL(url);rej()};im.src=url})}
+function tidyPhoto(im){
+  const S=480,M=Math.min(1,900/Math.max(im.width,im.height)),w=Math.max(1,Math.round(im.width*M)),h=Math.max(1,Math.round(im.height*M));
+  const a=document.createElement('canvas');a.width=w;a.height=h;const g=a.getContext('2d',{willReadFrequently:true});g.drawImage(im,0,0,w,h);
+  const d=g.getImageData(0,0,w,h),p=d.data,bw=Math.max(2,Math.round(w*.04));
+  // background colour per row, from the left and right edges; dividing by it turns the backdrop white
+  const L=[],R=[];for(let y=0;y<h;y++){const l=[0,0,0],r=[0,0,0];for(let x=0;x<bw;x++){const i=(y*w+x)*4,j=(y*w+w-1-x)*4;for(let c=0;c<3;c++){l[c]+=p[i+c];r[c]+=p[j+c]}}L.push(l.map(v=>v/bw));R.push(r.map(v=>v/bw))}
+  const sm=A=>A.map((_,y)=>{const o=[0,0,0];let n=0;for(let k=Math.max(0,y-12);k<=Math.min(h-1,y+12);k++){for(let c=0;c<3;c++)o[c]+=A[k][c];n++}return o.map(v=>v/n)});
+  const SL=sm(L),SR=sm(R);let x0=w,x1=-1,y0=h,y1=-1;
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++){const i=(y*w+x)*4,t=x/(w-1);let diff=0;
+    for(let c=0;c<3;c++){const b=Math.max(40,SL[y][c]*(1-t)+SR[y][c]*t),v=Math.min(255,p[i+c]*255/b);diff=Math.max(diff,255-v);p[i+c]=v}
+    if(diff>38&&x>=bw&&x<w-bw){if(x<x0)x0=x;if(x>x1)x1=x;if(y<y0)y0=y;if(y>y1)y1=y}}
+  g.putImageData(d,0,0);
+  if(x1<0){x0=0;y0=0;x1=w-1;y1=h-1}
+  const pad=Math.round(Math.max(x1-x0,y1-y0)*.03);x0=Math.max(0,x0-pad);y0=Math.max(0,y0-pad);x1=Math.min(w-1,x1+pad);y1=Math.min(h-1,y1+pad);
+  const cw=x1-x0+1,ch=y1-y0+1,k=Math.min(S*.9/cw,S*.9/ch);
+  const c=document.createElement('canvas');c.width=c.height=S;const cg=c.getContext('2d');cg.fillStyle='#fff';cg.fillRect(0,0,S,S);cg.imageSmoothingQuality='high';
+  cg.drawImage(a,x0,y0,cw,ch,(S-cw*k)/2,(S-ch*k)/2,cw*k,ch*k);return c.toDataURL('image/jpeg',0.86)}
 let DOCF=null;
 function showDoc(blob,name,kind){
   if(DOCF?.url)URL.revokeObjectURL(DOCF.url);DOCF={blob,name,url:URL.createObjectURL(blob)};
