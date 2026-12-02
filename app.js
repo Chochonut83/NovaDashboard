@@ -125,10 +125,11 @@ function lotStr(lots,qty,{receipt=false}={}){
 /* Every batch of one product: received, used, and what's left. Anything that left stock without a batch
    (counts, old records) comes out of untagged stock first, then the oldest batches, so the batches never add up to more than is on hand. */
 function lotBook(pid,st){
-  const B=new Map(),g=(code,first)=>{const k=normLot(code);let b=B.get(k);if(!b)B.set(k,b={code:k,inQ:0,outQ:0,sold:0,first:'9999-99-99'});if(first&&first<b.first)b.first=first;return b};
-  S.purchases.forEach(p=>(p.items||[]).forEach(i=>{if(isTri(i)||i.productId!==pid)return;(i.lots||[]).forEach(l=>{if(normLot(l.code)&&num(l.units)>0)g(l.code,l.date||p.date||'0000').inQ+=num(l.units)})}));
-  pLots(prod(pid)).forEach(l=>{if(normLot(l.code)&&num(l.tagged)>0)g(l.code,'0000-00-00').inQ+=num(l.tagged)});
-  S.adjustments.forEach(a=>{if(a.productId!==pid)return;const into=num(a.qty)>0;recLots(a).forEach(l=>{const b=g(l.code,into?a.date||'0000':null);if(into)b.inQ+=num(l.qty);else b.outQ+=num(l.qty)})});
+  // first = order for anything that left stock without a batch (tagged old stock counts as oldest); entered = the date the batch # was typed in
+  const B=new Map(),g=(code,first,entered)=>{const k=normLot(code);let b=B.get(k);if(!b)B.set(k,b={code:k,inQ:0,outQ:0,sold:0,first:'9999-99-99',entered:''});if(first&&first<b.first)b.first=first;if(entered&&(!b.entered||entered<b.entered))b.entered=entered;return b};
+  S.purchases.forEach(p=>(p.items||[]).forEach(i=>{if(isTri(i)||i.productId!==pid)return;(i.lots||[]).forEach(l=>{if(normLot(l.code)&&num(l.units)>0)g(l.code,l.date||p.date||'0000',l.date||p.date).inQ+=num(l.units)})}));
+  pLots(prod(pid)).forEach(l=>{if(normLot(l.code)&&num(l.tagged)>0)g(l.code,'0000-00-00',l.taggedDate).inQ+=num(l.tagged)});
+  S.adjustments.forEach(a=>{if(a.productId!==pid)return;const into=num(a.qty)>0;recLots(a).forEach(l=>{const b=g(l.code,into?a.date||'0000':null,into?a.date:null);if(into)b.inQ+=num(l.qty);else b.outQ+=num(l.qty)})});
   S.sales.forEach(s=>{if(ST(s)!=='completed')return;(s.items||[]).forEach(i=>{if(i.productId!==pid)return;recLots(i).forEach(l=>{const b=g(l.code);b.outQ+=num(l.qty);b.sold+=num(l.qty)})})});
   (S.loans||[]).forEach(l=>{if(l.dir!=='out'||l.productId!==pid)return;recLots(l).forEach(x=>g(x.code).outQ+=num(x.qty))});
   const onHand=Math.max(0,(st||stats()).get(pid).onHand);
@@ -136,8 +137,13 @@ function lotBook(pid,st){
   all.forEach(b=>b.qty=Math.max(0,b.inQ-b.outQ));
   let untagged=onHand-sum(all,b=>b.qty);
   if(untagged<0){let d=-untagged;for(const b of all){const t=Math.min(b.qty,d);b.qty-=t;d-=t;if(!d)break}untagged=0}
+  all.sort((a,b)=>(a.entered||'0000').localeCompare(b.entered||'0000')||a.code.localeCompare(b.code));
   return{pid,all,lots:all.filter(b=>b.qty>0),untagged,onHand};
 }
+/* v5.1: the batches you can take from. With more than one, you choose — nothing is picked for you. */
+const lotOpts=book=>[...(book.untagged>0?[{code:'',qty:book.untagged,entered:''}]:[]),...book.lots];
+const enteredTxt=b=>b&&b.entered?'entered '+fmtDate(b.entered):'';
+const optLabel=o=>`${lotName(o.code)} · ${o.qty} in stock${o.entered?' · entered '+fmtDate(o.entered):''}`;
 /* Oldest first: untagged stock (on the shelf before batches were tracked), then batches by the date they arrived.
    used = what other lines of the same form already took, by code ('' = untagged). */
 function allocLots(book,qty,used={}){
@@ -185,7 +191,8 @@ function renderBT(){const by=new Map();BT.groups.forEach((g,gi)=>{if(!by.has(g.i
   <button class="btn primary block" data-act="bt-save" id="bt-save" ${BT.groups.every(lotOk)?'':'disabled'}>Confirm received</button>
   <button class="btn ghost block" data-act="bt-back">Back</button>`}
 function btHint(g){if(g.na)return'';const c=normLot(g.code);if(!c)return'';const n=lotNote(g.pid,c);
-  return n?`<span class="pill lotnote">Note</span> ${esc(n)}`:(lotMeta(g.pid,c)||lotBook(g.pid).all.some(b=>b.code===c)?'<span class="note">Adds to this existing batch</span>':'')}
+  const ex=lotBook(g.pid).all.find(b=>b.code===c);
+  return n?`<span class="pill lotnote">Note</span> ${esc(n)}`:(ex||lotMeta(g.pid,c)?`<span class="note">Adds to this existing batch${ex&&ex.entered?` (entered ${esc(fmtDate(ex.entered))})`:''}</span>`:'')}
 function btLeft(){const n=BT.groups.filter(g=>!lotOk(g)).length;return n?`${plural(n,'field')} still need${n==1?'s':''} a batch # or N/A.`:'All batch numbers entered.'}
 function btRefresh(gi){const g=BT.groups[gi],el=$('#bt-'+gi);if(el){el.classList.toggle('need',!lotOk(g))}const h=$('#bt-h-'+gi);if(h)h.innerHTML=btHint(g);
   const s=$('#bt-save');if(s)s.disabled=!BT.groups.every(lotOk);const l=$('#bt-left');if(l)l.textContent=btLeft()}
@@ -492,7 +499,7 @@ function lotHits(q,st){const Q=normLot(q);if(Q.length<2)return'';const rows=[];
   if(!rows.length)return'';
   return `<h2>Batches matching “${esc(q.trim())}”</h2>`+rows.map(({p,b})=>{const cust=new Set();S.sales.forEach(s=>{if(ST(s)==='completed'&&(s.items||[]).some(i=>i.productId===p.id&&recLots(i).some(l=>normLot(l.code)===b.code)))cust.add(String(s.customer||'').trim().toLowerCase())});
     return `<button class="item" data-act="lot-open" data-pid="${esc(p.id)}" data-code="${esc(b.code)}"><span class="lotbadge">LOT</span>
-    <div class="sum-main"><b>${esc(b.code)}${lotNote(p.id,b.code)?' <span class="pill lotnote">Note</span>':''}</b><small>${esc(label(p))}${b.sold?` · ${b.sold} sold to ${plural(cust.size,'customer')}`:' · not sold yet'}</small></div>
+    <div class="sum-main"><b>${esc(b.code)}${lotNote(p.id,b.code)?' <span class="pill lotnote">Note</span>':''}</b><small>${esc(label(p))}${b.entered?` · entered ${esc(fmtDate(b.entered))}`:''}${b.sold?` · ${b.sold} sold to ${plural(cust.size,'customer')}`:' · not sold yet'}</small></div>
     <div class="stock"><b>${b.qty}</b><small>in stock</small></div></button>`}).join('')}
 function moveLog(){
   const a=[...(S.moves||[])].sort(byDateDesc).slice(0,12);
@@ -681,11 +688,22 @@ function setTriPaid(id,paid){const p=S.purchases.find(x=>x.id===id);if(!p)return
 /* lend / borrow. v4.9: a new entry can hold several items. Saving writes one loan record per item
    (same shape as before), so stock, money, returns, Excel and backups work exactly as they did. */
 let LN=null,RT=null;
-const lnBlank=()=>({pid:'',qty:'1',price:''});
+const lnBlank=()=>({pid:'',qty:'1',price:'',lot:''});
 function openLoan(dir,id){const l=id?(S.loans||[]).find(x=>x.id===id):null;
-  LN=l?{id:l.id,dir:l.dir,lines:[{pid:l.productId,qty:String(num(l.qty)),price:l.price!=null?String(l.price):''}],kind:l.kind,paid:!!l.paid,date:l.date,note:l.note||'',loc:locOf(l)}
+  const lk=l?recLots(l):[],lot0=!l?'':lk.length>1?'__keep':lk.length?lk[0].code:'__u';
+  LN=l?{id:l.id,dir:l.dir,lines:[{pid:l.productId,qty:String(num(l.qty)),price:l.price!=null?String(l.price):'',lot:lot0}],kind:l.kind,paid:!!l.paid,date:l.date,note:l.note||'',loc:locOf(l)}
     :{id:null,dir,lines:[lnBlank()],kind:'trade',paid:false,date:today(),note:'',loc:memLoc('nova-loan-loc')};
   openSheet(l?'Edit':(dir==='out'?`${PARTNER} borrows from me`:`I borrow from ${PARTNER}`),renderLN)}
+/* v5.1: batches for a loan line, worked out as if the loan being edited weren't saved yet */
+function lnBook(pid){const ex=LN.id?(S.loans||[]).find(x=>x.id===LN.id):null,ix=ex?S.loans.indexOf(ex):-1;if(ix>=0)S.loans.splice(ix,1);try{return lotBook(pid)}finally{if(ix>=0)S.loans.splice(ix,0,ex)}}
+function lnLotField(l,i){if(LN.dir!=='out'||!isPep(l.pid))return'';const bk=lnBook(l.pid),o=lotOpts(bk).map(b=>[b.code||'__u',optLabel(b)]);
+  const ex=LN.id?(S.loans||[]).find(x=>x.id===LN.id):null;
+  if(l.lot==='__keep'&&ex)o.unshift(['__keep','As saved: '+lotStr(ex.lots,ex.qty).replace(/^Lots? /,'')]);
+  if(o.length===1&&!l.lot)l.lot=o[0][0];
+  const opts=o.length>1?[['','Choose which batch…'],...o]:o.length?o:[['','None in stock']];if(!opts.some(x=>x[0]===l.lot))l.lot='';
+  const n=l.lot&&l.lot!=='__u'&&l.lot!=='__keep'?lotNote(l.pid,l.lot):'';
+  return `<label class="field"><span>Batch</span><select class="inp" id="ln-lot-${i}" data-lnl="lot" data-i="${i}">${opts.map(([v,t])=>`<option value="${esc(v)}" ${l.lot===v?'selected':''}>${esc(t)}</option>`).join('')}</select></label>
+    ${n?`<div class="lothint"><span class="pill lotnote">Note</span> ${esc(n)}</div>`:''}`}
 /* vials of this product on the other lines of the form */
 const lnOthers=(pid,skip)=>sum(LN.lines.filter((x,j)=>x.pid===pid&&j!==skip),x=>num(x.qty));
 function lnFree(st,pid){const s=st.get(pid);
@@ -698,7 +716,8 @@ function lnLine(l,i,st){const p=prod(l.pid),s=p?st.get(p.id):null,many=LN.lines.
     <div class="pick-row">${photoOf(p)?`<img class="thumb" src="${photoOf(p)}" alt="">`:''}<select class="inp" id="ln-pid-${i}" data-lnl="pid" data-i="${i}" aria-label="Item">${productOptions(l.pid)}</select></div>
     ${p&&LN.dir==='out'?`<div class="${num(l.qty)>free?'warn':'note'}">${Math.max(0,free)} available ${multiLoc()?`at ${esc(locName(LN.loc))}`:'in your stock'}${lnOthers(p.id,i)?' after the other lines':''}${multiLoc()?(o=>o?`<br>${o}`:'')(locs().filter(x=>x.id!==LN.loc&&atL(s,x.id)>0).map(x=>`${esc(x.name)} has ${atL(s,x.id)}`).join(' · ')):''}</div>`:''}
     <div class="grid2"><label class="field"><span>Vials</span><input id="ln-qty-${i}" data-lnl="qty" data-i="${i}" inputmode="numeric" value="${esc(l.qty)}"></label>
-    ${LN.kind==='buy'?`<label class="field"><span>Price per vial (CAD)</span><input id="ln-price-${i}" data-lnl="price" data-i="${i}" inputmode="decimal" value="${esc(l.price)}" placeholder="0.00"></label>`:''}</div></div>`}
+    ${LN.kind==='buy'?`<label class="field"><span>Price per vial (CAD)</span><input id="ln-price-${i}" data-lnl="price" data-i="${i}" inputmode="decimal" value="${esc(l.price)}" placeholder="0.00"></label>`:''}</div>
+    ${p?lnLotField(l,i):''}</div>`}
 function renderLN(){const st=stats(),n=LN.lines.filter(l=>l.pid).length;
   body().innerHTML=`
   <div class="seg" role="group" aria-label="Direction" style="display:grid">${[['out',`${PARTNER} borrows from me`],['in',`I borrow from ${PARTNER}`]].map(([v,lb])=>`<button data-act="ln-set" data-k="dir" data-v="${v}" aria-pressed="${LN.dir===v}">${lb}</button>`).join('')}</div>
@@ -728,13 +747,18 @@ function saveLN(){if(!LOADED.has('loans'))return toast('Still loading — try ag
     if(LN.kind==='buy'&&!(num(l.price)>=0&&String(l.price).trim()!==''))return toast(nm(l.i)+'Enter the price you agreed')}
   const ex=LN.id?(S.loans||[]).find(x=>x.id===LN.id):null;
   if(ex&&ex.kind==='trade'&&LN.kind==='trade'&&num(lines[0].qty)<loanRet(ex))return toast(`${loanRet(ex)} have already been returned`);
+  // v5.1: vials going to Tristan come from the batch you choose (no automatic pick when there's more than one)
+  const lotOf={};if(LN.dir==='out'){const tot={};
+    for(const l of lines){if(!isPep(l.pid))continue;const bk=lnBook(l.pid),o=lotOpts(bk);let v=l.lot||'';
+      if(v==='__keep'&&ex&&ex.productId===l.pid&&num(ex.qty)===num(l.qty)){lotOf[l.i]=clone(ex.lots);continue}
+      if(v===''||v==='__keep'){if(o.length>1){const el=$('#ln-lot-'+l.i);el&&el.focus();return toast(nm(l.i)+'Choose which batch')}v=o.length?(o[0].code||'__u'):'__u'}
+      const code=v==='__u'?'':normLot(v),k=l.pid+'|'+code;tot[k]=(tot[k]||0)+num(l.qty);const have=lotHave(bk,code);
+      if(tot[k]>have)return toast(nm(l.i)+`Only ${have} left in ${code?'batch '+code:'stock with no batch #'}${have?' — add another item line for the rest from a different batch':''}`);
+      lotOf[l.i]=code?[{code,qty:num(l.qty)}]:[]}}
   const loc=okLoc(LN.loc)?LN.loc:MAIN_LOC,now=Date.now();keepLoc('nova-loan-loc',loc);
-  const used={};
   lines.forEach((l,k)=>{
     const doc={id:ex?LN.id:uid(),dir:LN.dir,productId:l.pid,name:label(prod(l.pid)),qty:num(l.qty),kind:LN.kind,loc,date:LN.date||today(),note:LN.note.trim(),createdAt:ex?.createdAt||now-k};
-    // v5.0: vials going to Tristan come out of the oldest batch first (kept as they were if the item and quantity didn't change)
-    if(LN.dir==='out'&&isPep(l.pid)){if(ex&&ex.dir==='out'&&ex.productId===l.pid&&num(ex.qty)===num(l.qty)&&Array.isArray(ex.lots))doc.lots=ex.lots;
-      else{const ix=ex?S.loans.indexOf(ex):-1;if(ix>=0)S.loans.splice(ix,1);try{const a=keepLots(allocLots(lotBook(l.pid),l.qty,used[l.pid]||(used[l.pid]={})).alloc);if(a.length)doc.lots=a}finally{if(ix>=0)S.loans.splice(ix,0,ex)}}}
+    if(lotOf[l.i]&&lotOf[l.i].length)doc.lots=lotOf[l.i];
     if(LN.kind==='buy'){doc.price=r2(num(l.price));doc.paid=!!LN.paid;doc.paidDate=LN.paid?(ex&&ex.paid&&ex.paidDate?ex.paidDate:today()):null}
     else doc.returns=ex&&ex.returns?ex.returns:[];
     if(ex){Object.keys(ex).forEach(k=>delete ex[k]);Object.assign(ex,doc)}else S.loans.push(doc)});
@@ -1259,27 +1283,37 @@ function renderSF(){
   <button class="btn outline-red block" data-act="sf-cancel">Cancel order · put items back in stock</button>`:''}`;
   sfNotes(plan);
 }
-/* v5.0: which batch each peptide line takes. Lines you set by hand go first; the rest take the oldest stock first. */
+/* Which batch each peptide line takes (v5.1). With only one batch in stock it's used automatically;
+   with more than one you choose — tap a batch for the whole line, or split it across batches. */
 function sfLotPlan(){const books={},used={},plan=[];
   const bk=pid=>books[pid]||(books[pid]=lotBook(pid)),us=pid=>used[pid]||(used[pid]={});
   SF.lines.forEach((l,i)=>{if(!isPep(l.pid)||!Array.isArray(l.lots))return;const q=Math.max(0,Math.round(num(l.qty))),u=us(l.pid);
     const a=l.lots.map(x=>({code:normLot(x.code),qty:Math.max(0,Math.round(num(x.qty)))})).filter(x=>x.qty>0);a.forEach(x=>u[x.code]=(u[x.code]||0)+x.qty);
-    plan[i]={manual:true,alloc:a,short:q-sum(a,x=>x.qty),book:bk(l.pid)}});
-  SF.lines.forEach((l,i)=>{if(!isPep(l.pid)||Array.isArray(l.lots))return;const r=allocLots(bk(l.pid),l.qty,us(l.pid));plan[i]={manual:false,alloc:r.alloc,short:r.short,book:bk(l.pid)}});
+    plan[i]={manual:true,alloc:a,short:q-sum(a,x=>x.qty),book:bk(l.pid),opts:lotOpts(bk(l.pid))}});
+  SF.lines.forEach((l,i)=>{if(!isPep(l.pid)||Array.isArray(l.lots))return;const b=bk(l.pid),u=us(l.pid),q=Math.max(0,Math.round(num(l.qty)));
+    const left=lotOpts(b).filter(o=>o.qty-(u[o.code]||0)>0);
+    if(left.length>1&&q>0){plan[i]={manual:false,need:true,alloc:[],short:q,book:b,opts:left};return}
+    const r=allocLots(b,q,u);plan[i]={manual:false,alloc:r.alloc,short:r.short,book:b,opts:left}});
   return plan}
 function sfLotRow(i,pl){if(!pl)return'';const l=SF.lines[i],q=Math.max(0,Math.round(num(l.qty)));
-  const noted=pl.alloc.some(a=>a.code&&lotNote(l.pid,a.code));
-  if(SF.lotEdit===i){const opts=[...(pl.book.untagged?[{code:'',qty:pl.book.untagged}]:[]),...pl.book.lots];pl.alloc.forEach(a=>{if(!opts.some(o=>o.code===a.code))opts.push({code:a.code,qty:0})});
+  const optInfo=o=>`${o.qty} in stock${o.entered?' · entered '+esc(fmtDate(o.entered)):''}`;
+  const noteP=code=>code&&lotNote(l.pid,code)?' <span class="pill lotnote">Note</span>':'';
+  if(SF.lotEdit===i){const opts=lotOpts(pl.book);pl.alloc.forEach(a=>{if(!opts.some(o=>o.code===a.code))opts.push({code:a.code,qty:0})});
     const val=c=>{const a=(l.lots||[]).find(x=>normLot(x.code)===c);return a?String(a.qty):''};
-    return `<div class="lotedit"><div class="lotlab">Choose batches · ${plural(q,'vial')}</div>
-      ${opts.map(o=>`<label class="opt"><span>${esc(lotName(o.code))}${o.code&&lotNote(l.pid,o.code)?' <span class="pill lotnote">Note</span>':''}<small>${o.qty} in stock</small></span>
+    return `<div class="lotedit"><div class="lotlab">Split across batches · ${plural(q,'vial')}</div>
+      ${opts.map(o=>`<label class="opt"><span>${esc(lotName(o.code))}${noteP(o.code)}<small>${optInfo(o)}</small></span>
         <input class="inp" data-sflot="${i}" data-code="${esc(o.code)}" inputmode="numeric" value="${esc(val(o.code))}" placeholder="0" aria-label="Vials from ${esc(lotName(o.code))}"></label>`).join('')}
       <div class="note" id="sf-lotsum-${i}">${sfLotSum(i)}</div>
-      <div class="row"><button class="btn sm" data-act="sf-lot-auto" data-i="${i}">Oldest first</button><button class="btn sm primary" data-act="sf-lot-done" data-i="${i}">Done</button></div></div>`}
-  const txt=pl.alloc.length?pl.alloc.map(a=>`${esc(a.code?(isNA(a.code)?'N/A':a.code):'No batch #')} × ${a.qty}`).join(' · '):'—';
-  return `<span class="lotlab">Batch</span><span class="lottxt">${txt}</span>${noted?'<span class="pill lotnote">Note</span>':''}
+      <div class="row"><button class="btn sm primary" data-act="sf-lot-done" data-i="${i}">Done</button></div></div>`}
+  if(pl.need)return `<div class="lotedit choose"><div class="lotlab">Which batch? · ${plural(q,'vial')}</div>
+      ${pl.opts.map(o=>`<button class="lotpick" data-act="sf-lot-all" data-i="${i}" data-code="${esc(o.code)}"><span><b>${esc(lotName(o.code))}</b>${noteP(o.code)}<small>${optInfo(o)}</small></span><span class="go">${o.qty>=q?`Use for all ${q}`:`Only ${o.qty}`}</span></button>`).join('')}
+      <button class="linkbtn" data-act="sf-lot-edit" data-i="${i}">Split across batches</button></div>`;
+  const ent=c=>{const b=pl.book.all.find(x=>x.code===c);return b&&b.entered?` <small>entered ${esc(fmtDate(b.entered))}</small>`:''};
+  const txt=pl.alloc.length?pl.alloc.map(a=>`${esc(a.code?(isNA(a.code)?'N/A':a.code):'No batch #')} × ${a.qty}${ent(a.code)}`).join(' · '):'—';
+  const many=lotOpts(pl.book).length>1;
+  return `<span class="lotlab">Batch</span><span class="lottxt">${txt}</span>${pl.alloc.some(a=>a.code&&lotNote(l.pid,a.code))?'<span class="pill lotnote">Note</span>':''}
     ${pl.manual&&pl.short!==0?`<span class="warn">${sum(pl.alloc,a=>a.qty)} of ${q} chosen</span>`:(!pl.manual&&pl.short>0?`<span class="note">${pl.short} not in stock yet</span>`:'')}
-    <button class="btn sm ghost" data-act="sf-lot-edit" data-i="${i}">Change</button>`}
+    ${many||pl.manual?`<button class="btn sm ghost" data-act="sf-lot-change" data-i="${i}">Change</button>`:''}`}
 function sfLotSum(i){const l=SF.lines[i],q=Math.max(0,Math.round(num(l.qty))),n=sum(l.lots||[],x=>Math.max(0,Math.round(num(x.qty))));
   return n===q?`${n} of ${q} chosen ✓`:`<span class="warn">${n} of ${q} chosen</span>`}
 function sfLotRefresh(){const plan=sfLotPlan();SF.lines.forEach((l,i)=>{if(SF.lotEdit===i){const el=$('#sf-lotsum-'+i);if(el)el.innerHTML=sfLotSum(i);return}const el=$('#sf-lot-'+i);if(el)el.innerHTML=sfLotRow(i,plan[i])});sfNotes(plan)}
@@ -1288,6 +1322,7 @@ function sfNotes(plan){const out=[];(plan||[]).forEach((pl,i)=>{if(!pl)return;co
 /* Problems that stop a sale being finished with these batches */
 function sfLotErrors(plan){const errs=[],tot={};
   plan.forEach((pl,i)=>{if(!pl)return;const l=SF.lines[i],q=Math.max(0,Math.round(num(l.qty)));
+    if(pl.need)errs.push(`${label(prod(l.pid))}: choose which batch you’re using.`);
     if(pl.manual&&sum(pl.alloc,a=>a.qty)!==q)errs.push(`${label(prod(l.pid))}: batches add up to ${sum(pl.alloc,a=>a.qty)} of ${q}. Tap Change to fix.`);
     pl.alloc.forEach(a=>{const k=l.pid+'|'+a.code;tot[k]=(tot[k]||0)+a.qty})});
   Object.entries(tot).forEach(([k,n])=>{const cut=k.indexOf('|'),pid=k.slice(0,cut),code=k.slice(cut+1);const have=lotHave(plan.find(p=>p&&p.book.pid===pid).book,code);if(n>have)errs.push(`${label(prod(pid))}: only ${have} left in ${code?'batch '+code:'stock with no batch #'}, ${n} chosen.`)});
@@ -1376,13 +1411,13 @@ function saveAF(){
   const q=Math.round(num(AF.qty));if(!AF.pid)return toast('Choose an item');if(q<=0)return toast('Enter a quantity');
   // v5.0: which batch the vials came out of (or went back into)
   let lots=null;if(isPep(AF.pid)){const bk=lotBook(AF.pid),L=AF.lot||'';
-    if(AF.dir==='out'){if(L==='')lots=keepLots(allocLots(bk,q).alloc);else{const code=L==='__u'?'':L,have=lotHave(bk,code);if(q>have)return toast(`Only ${have} left in ${code?'batch '+code:'stock with no batch #'}`);lots=code?[{code,qty:q}]:[]}}
+    if(AF.dir==='out'){if(L===''){if(lotOpts(bk).length>1){const el=$('#af-lot');el&&el.focus();return toast('Choose which batch the vials come from')}lots=keepLots(allocLots(bk,q).alloc)}else{const code=L==='__u'?'':L,have=lotHave(bk,code);if(q>have)return toast(`Only ${have} left in ${code?'batch '+code:'stock with no batch #'}`);lots=code?[{code,qty:q}]:[]}}
     else if(L)lots=[{code:normLot(L),qty:q}]}
   S.adjustments.push({id:uid(),productId:AF.pid,name:label(prod(AF.pid)),qty:AF.dir==='out'?-q:q,reason:AF.reason,loc:okLoc(AF.loc)?AF.loc:MAIN_LOC,date:AF.date||today(),note:AF.note.trim(),...(lots&&lots.length?{lots}:{}),createdAt:Date.now()});
-  commit();toast(AF.dir==='out'?`Pulled ${q}`:`Added ${q}`);AF.qty='1';AF.note='';renderAF();
+  commit();toast(AF.dir==='out'?`Pulled ${q}`:`Added ${q}`);AF.qty='1';AF.note='';AF.lot='';renderAF();
 }
 /* v5.0: batches on the product sheet */
-const lotWhen=b=>String(b.first||'').startsWith('0000')?'from stock you already had':b.first&&!b.first.startsWith('9999')?'arrived '+fmtDate(b.first):'';
+const lotWhen=b=>b.entered?'Entered '+fmtDate(b.entered):'';
 function afBatches(p){const bk=lotBook(p.id),gone=bk.all.filter(b=>b.qty<=0&&!isNA(b.code));const T=AF.tag;
   return `<h2>Batches</h2><div class="panel"><div class="lines">
     ${bk.lots.map(b=>`<button class="line lotbtn" data-act="lot-open" data-pid="${esc(p.id)}" data-code="${esc(b.code)}"><div><b>${esc(lotName(b.code))}</b>${lotNote(p.id,b.code)?' <span class="pill lotnote">Note</span>':''}<small>${[lotWhen(b),b.sold?`${b.sold} sold`:''].filter(Boolean).join(' · ')}</small></div><b class="money">${b.qty} ›</b></button>`).join('')}
@@ -1396,9 +1431,11 @@ function afBatches(p){const bk=lotBook(p.id),gone=bk.all.filter(b=>b.qty<=0&&!is
     <label class="field"><span>Internal note (optional)</span><input id="tg-note" data-tg="note" value="${esc(T.note)}" placeholder="Only you see this"></label>
     <button class="btn teal" data-act="tg-save">Tag vials</button></div>`:''}`}
 function afLotField(pid){const bk=lotBook(pid),L=AF.lot||'';let opts;
-  if(AF.dir==='out')opts=[['','Oldest first (automatic)'],...(bk.untagged?[['__u',`No batch # · ${bk.untagged} in stock`]]:[]),...bk.lots.map(b=>[b.code,`${lotName(b.code)} · ${b.qty} in stock`])];
-  else opts=[['','No batch #'],...bk.all.filter(b=>!isNA(b.code)).map(b=>[b.code,b.code]),[NA_LOT,'N/A']];
-  if(!opts.some(o=>o[0]===L))AF.lot='';
+  if(AF.dir==='out'){const o=lotOpts(bk).map(b=>[b.code||'__u',optLabel(b)]);
+    // one batch in stock: it's the one. More than one: you choose, nothing is picked for you.
+    opts=o.length>1?[['','Choose which batch…'],...o]:o.length?o:[['','None in stock']];if(o.length===1)AF.lot=o[0][0]}
+  else opts=[['','No batch #'],...bk.all.filter(b=>!isNA(b.code)).map(b=>[b.code,b.code+(b.entered?' · entered '+fmtDate(b.entered):'')]),[NA_LOT,'N/A']];
+  if(!opts.some(o=>o[0]===AF.lot))AF.lot='';
   const n=AF.lot&&AF.lot!=='__u'?lotNote(pid,AF.lot):'';
   return `<label class="field"><span>Batch</span><select id="af-lot" data-af="lot">${opts.map(([v,l])=>`<option value="${esc(v)}" ${AF.lot===v?'selected':''}>${esc(l)}</option>`).join('')}</select></label>
     ${n?`<div class="lothint"><span class="pill lotnote">Note</span> ${esc(n)}</div>`:''}`}
@@ -1413,7 +1450,7 @@ let LT=null;
 function openLot(pid,code){AF=null;LT={pid,code:normLot(code),note:String(lotMeta(pid,code)?.note||'')};openSheet('Batch '+lotName(LT.code),renderLT,{liveRefresh:true})}
 function renderLT(){const p=prod(LT.pid);if(!p)return closeSheet();const C=LT.code,bk=lotBook(p.id),b=bk.all.find(x=>x.code===C)||{qty:0,inQ:0,sold:0},meta=lotMeta(p.id,C),mine=l=>normLot(l.code)===C;
   const ins=[];S.purchases.forEach(pu=>(pu.items||[]).forEach(i=>{if(isTri(i)||i.productId!==p.id)return;(i.lots||[]).filter(mine).forEach(l=>ins.push({date:l.date||pu.date,txt:`Received${pu.supplier?' from '+pu.supplier:''}<small>Order of ${esc(fmtDate(pu.date))} · ${i.mode==='kit'?'kit':'single'}</small>`,q:num(l.units)}))}));
-  if(meta&&num(meta.tagged)>0)ins.push({date:'',txt:'Tagged from stock you already had',q:num(meta.tagged),tag:true});
+  if(meta&&num(meta.tagged)>0)ins.push({date:meta.taggedDate||'',txt:'Tagged on stock you already had',q:num(meta.tagged),tag:true});
   S.adjustments.forEach(a=>{if(a.productId===p.id&&num(a.qty)>0)recLots(a).filter(mine).forEach(l=>ins.push({date:a.date,txt:esc(REASONS[a.reason]||a.reason),q:num(l.qty)}))});
   const sales=[];S.sales.forEach(s=>{if(ST(s)!=='completed')return;let q=0;(s.items||[]).forEach(i=>{if(i.productId===p.id)recLots(i).filter(mine).forEach(l=>q+=num(l.qty))});if(q)sales.push({s,q})});
   sales.sort((x,y)=>byDateDesc(x.s,y.s));
@@ -1422,7 +1459,7 @@ function renderLT(){const p=prod(LT.pid);if(!p)return closeSheet();const C=LT.co
   const custN=new Set(sales.map(x=>String(x.s.customer||'').trim().toLowerCase())).size;
   const list=(rows,f)=>`<div class="panel"><div class="lines">${rows.map(f).join('')}</div></div>`;
   body().innerHTML=`
-  <div class="pick-row">${photoOf(p)?`<img class="thumb" src="${photoOf(p)}" alt="">`:`<span class="cap" style="background:${capColor(p)}"></span>`}<div><b>${esc(label(p))}</b><div class="note">${isNA(C)?'Vials received with no batch number (N/A)':'Lot '+esc(C)}</div></div></div>
+  <div class="pick-row">${photoOf(p)?`<img class="thumb" src="${photoOf(p)}" alt="">`:`<span class="cap" style="background:${capColor(p)}"></span>`}<div><b>${esc(label(p))}</b><div class="note">${isNA(C)?'Vials received with no batch number (N/A)':'Lot '+esc(C)}${b.entered?` · entered ${esc(fmtDate(b.entered))}`:''}</div></div></div>
   <div class="kpis">${kpi('In stock',b.qty,'hl')}${kpi('Received',b.inQ)}${kpi('Sold',b.sold,'',custN?plural(custN,'customer'):'')}</div>
   ${isNA(C)?'':`<h2>Internal note</h2><div class="lineform">
     <textarea class="inp" id="lt-note" data-lt="note" rows="3" placeholder="e.g. Supplier flagged this batch">${esc(LT.note)}</textarea>
@@ -1432,7 +1469,7 @@ function renderLT(){const p=prod(LT.pid);if(!p)return closeSheet();const C=LT.co
   ${sales.length?list(sales,({s,q})=>`<div class="line"><div>${esc(s.customer)}<small>${esc(fmtDate(s.date))} · ${isPaid(s)?'paid':'unpaid'}</small></div><div class="row" style="flex-wrap:nowrap"><b class="money">${q}</b><button class="btn sm" data-act="doc" data-kind="receipt" data-id="${esc(s.id)}">Receipt</button></div></div>`):'<div class="note">Not sold to anyone yet.</div>'}
   ${outs.length?`<h2>Other stock out</h2>${list(outs,o=>`<div class="line"><div>${o.txt}<small>${esc(fmtDate(o.date))}</small></div><b class="money">${o.q}</b></div>`)}`:''}
   <h2>Where it came from</h2>
-  ${ins.length?list(ins,o=>`<div class="line"><div>${o.txt}${o.date?`<small>${esc(fmtDate(o.date))}</small>`:''}</div><div class="row" style="flex-wrap:nowrap"><b class="money">${o.q}</b>${o.tag?'<button class="btn danger sm" data-act="lt-untag">Untag</button>':''}</div></div>`):'<div class="note">Nothing received under this batch #.</div>'}
+  ${ins.length?list(ins,o=>`<div class="line"><div>${o.txt}${o.date?`<small>Batch # entered ${esc(fmtDate(o.date))}</small>`:''}</div><div class="row" style="flex-wrap:nowrap"><b class="money">${o.q}</b>${o.tag?'<button class="btn danger sm" data-act="lt-untag">Untag</button>':''}</div></div>`):'<div class="note">Nothing received under this batch #.</div>'}
   <button class="btn block" data-act="product" data-id="${esc(p.id)}">← Back to ${esc(label(p))}</button>`}
 function saveLotNote(clear){const p=prod(LT.pid);if(!p)return;const txt=clear?'':String(LT.note||'').trim();if(!Array.isArray(p.lots))p.lots=[];
   let m=p.lots.find(x=>normLot(x.code)===LT.code);
@@ -2002,6 +2039,8 @@ document.addEventListener('click',e=>{
       SF.pick='';SF.qty='1';SF.price='';renderSF();break}
     case 'sf-rm':SF.lines.splice(i,1);SF.lotEdit=null;renderSF();break;
     case 'sf-lot-edit':{const l=SF.lines[i];if(!l)return;if(!Array.isArray(l.lots)){const pl=sfLotPlan()[i];l.lots=(pl?pl.alloc:[]).map(a=>({code:a.code,qty:String(a.qty)}))}SF.lotEdit=i;renderSF();break}
+    case 'sf-lot-all':{const l=SF.lines[i];if(!l)return;l.lots=[{code:normLot(b.dataset.code),qty:String(Math.max(0,Math.round(num(l.qty))))}];SF.lotEdit=null;renderSF();break}
+    case 'sf-lot-change':{const l=SF.lines[i];if(!l)return;l.lots=null;SF.lotEdit=null;if(lotOpts(lotBook(l.pid)).length<=1){SF.lotEdit=i;l.lots=[]}renderSF();break}
     case 'sf-lot-auto':{const l=SF.lines[i];if(l)l.lots=null;SF.lotEdit=null;renderSF();break}
     case 'sf-lot-done':SF.lotEdit=null;renderSF();break;
     case 'sf-loc':SF.loc=b.dataset.v;keepLoc('nova-sale-loc',SF.loc);renderSF();break;
@@ -2048,8 +2087,8 @@ document.addEventListener('input',e=>{
   if(PF&&d.pf){PF[d.pf]=t.value;if(['fx','ship'].includes(d.pf))updatePF();return}
   if(PF&&d.pfl&&d.pfl!=='pid'){PF.lines[+d.i][d.pfl]=t.value;updatePF();return}
   if(SF&&d.sf&&d.sf!=='pick'){SF[d.sf]=t.value;if(d.sf==='discount'){$('#sf-totals').innerHTML=sfTotals(sfCalc());document.querySelectorAll('[data-act="sf-disc"]').forEach(c=>c.setAttribute('aria-pressed',num(c.dataset.v)===num(t.value)))}return}
-  if(SF&&d.sflot!=null){const l=SF.lines[+d.sflot];if(!l)return;if(!Array.isArray(l.lots))l.lots=[];const c=normLot(d.code);let e=l.lots.find(x=>normLot(x.code)===c);if(!e)l.lots.push(e={code:c,qty:''});e.qty=t.value;sfLotRefresh();return}
-  if(SF&&d.sfl){SF.lines[+d.i][d.sfl]=t.value;if(d.sfl==='qty')sfLotRefresh();$('#sf-totals').innerHTML=sfTotals(sfCalc());const sm=t.closest('.cart-line')?.querySelector('.cart-name small');const l=SF.lines[+d.i];if(sm)sm.textContent=cad(num(l.qty)*num(l.price));return}
+  if(SF&&d.sflot!=null){const l=SF.lines[+d.sflot];if(!l)return;if(!Array.isArray(l.lots))l.lots=[];SF.lotEdit=+d.sflot;const c=normLot(d.code);let e=l.lots.find(x=>normLot(x.code)===c);if(!e)l.lots.push(e={code:c,qty:''});e.qty=t.value;sfLotRefresh();return}
+  if(SF&&d.sfl){const sl=SF.lines[+d.i];sl[d.sfl]=t.value;if(d.sfl==='qty'){if(Array.isArray(sl.lots)&&sl.lots.filter(x=>num(x.qty)>0).length===1&&SF.lotEdit!==+d.i)sl.lots=[{code:sl.lots.find(x=>num(x.qty)>0).code,qty:t.value}];sfLotRefresh()}$('#sf-totals').innerHTML=sfTotals(sfCalc());const sm=t.closest('.cart-line')?.querySelector('.cart-name small');const l=SF.lines[+d.i];if(sm)sm.textContent=cad(num(l.qty)*num(l.price));return}
   if(AF&&d.af&&d.af!=='pid'&&d.af!=='reason'){AF[d.af]=t.value;if(d.af==='qty'){const btn=document.querySelector('[data-act="af-save"]');const p=prod(AF.pid);if(btn)btn.textContent=`${AF.dir==='out'?'Pull':'Add'} ${num(AF.qty)||''} ${unitWord(p)}${num(AF.qty)==1?'':'s'}`}return}
   if(AF&&d.pe){AF.edit[d.pe]=t.value;return}
   if(AF&&d.tg){AF.tag[d.tg]=t.value;return}
@@ -2059,7 +2098,8 @@ document.addEventListener('change',async e=>{
   const t=e.target,d=t.dataset;
   if(t.name==='impmode'&&IMP){IMP.mode=t.value;return}
   if(PF&&d.pfl==='pid'){const i=+d.i;if(t.value==='__new'){NI={line:i,name:'',strength:'',category:'peptide',price:'',photo:null};renderPF();return}const o=PF.lines[i];PF.lines[i]=Object.assign(newLine(t.value),{qty:o.qty,cost:o.cost,for:o.for||'me',paid:o.paid!==false,recv:o.recv??'0'});renderPF();return}
-  if(LN&&d.lnl==='pid'){LN.lines[+d.i].pid=t.value;renderLN();return}
+  if(LN&&d.lnl==='pid'){LN.lines[+d.i].pid=t.value;LN.lines[+d.i].lot='';renderLN();return}
+  if(LN&&d.lnl==='lot'){LN.lines[+d.i].lot=t.value;renderLN();return}
   if(MV&&d.mv==='pick'){MV.pick=t.value;MV.qty='1';renderMV();return}
   if(SF&&d.sf==='pick'){SF.pick=t.value;const p=prod(t.value);SF.price=p&&num(p.price)?String(p.price):'';renderSF();return}
   if(AF&&d.af==='pid'){AF.pid=t.value;AF.edit=null;AF.lot='';renderAF();return}
