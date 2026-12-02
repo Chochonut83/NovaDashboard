@@ -570,46 +570,63 @@ function saveTH(){const c=thCalc();const w=Object.fromEntries(triWaitingFor(c.p)
   const p=c.p;p.tri=p.tri||{};p.tri.handed=[...(p.tri.handed||[]),{date:TH.date||today(),units,labelled:lab,rate:r2(num(TH.rate))}];
   commit();TH.step=p.tri.paid?'done':'paid';renderTH()}
 function setTriPaid(id,paid){const p=S.purchases.find(x=>x.id===id);if(!p)return;p.tri=p.tri||{};if(paid){p.tri.paid=true;p.tri.paidDate=today()}else{p.tri.paid=false;p.tri.paidDate=null}commit()}
-/* lend / borrow */
+/* lend / borrow. v4.9: a new entry can hold several items. Saving writes one loan record per item
+   (same shape as before), so stock, money, returns, Excel and backups work exactly as they did. */
 let LN=null,RT=null;
+const lnBlank=()=>({pid:'',qty:'1',price:''});
 function openLoan(dir,id){const l=id?(S.loans||[]).find(x=>x.id===id):null;
-  LN=l?{id:l.id,dir:l.dir,pid:l.productId,qty:String(num(l.qty)),kind:l.kind,price:l.price!=null?String(l.price):'',paid:!!l.paid,date:l.date,note:l.note||'',loc:locOf(l)}
-    :{id:null,dir,pid:'',qty:'1',kind:'trade',price:'',paid:false,date:today(),note:'',loc:memLoc('nova-loan-loc')};
+  LN=l?{id:l.id,dir:l.dir,lines:[{pid:l.productId,qty:String(num(l.qty)),price:l.price!=null?String(l.price):''}],kind:l.kind,paid:!!l.paid,date:l.date,note:l.note||'',loc:locOf(l)}
+    :{id:null,dir,lines:[lnBlank()],kind:'trade',paid:false,date:today(),note:'',loc:memLoc('nova-loan-loc')};
   openSheet(l?'Edit':(dir==='out'?`${PARTNER} borrows from me`:`I borrow from ${PARTNER}`),renderLN)}
-function renderLN(){const p=prod(LN.pid),st=stats(),s=p?st.get(p.id):null;
-  const own=LN.id?(S.loans||[]).find(x=>x.id===LN.id):null,ownOut=own&&own.dir==='out'&&own.productId===LN.pid&&locOf(own)===LN.loc?(own.kind==='buy'?num(own.qty):loanLeft(own)):0;
-  const freeHere=s?freeL(s,LN.loc):0;
+/* vials of this product on the other lines of the form */
+const lnOthers=(pid,skip)=>sum(LN.lines.filter((x,j)=>x.pid===pid&&j!==skip),x=>num(x.qty));
+function lnFree(st,pid){const s=st.get(pid);
+  const own=LN.id?(S.loans||[]).find(x=>x.id===LN.id):null,ownOut=own&&own.dir==='out'&&own.productId===pid&&locOf(own)===LN.loc?(own.kind==='buy'?num(own.qty):loanLeft(own)):0;
+  return (s?freeL(s,LN.loc):0)+ownOut}
+function lnLine(l,i,st){const p=prod(l.pid),s=p?st.get(p.id):null,many=LN.lines.length>1;
+  const free=p?lnFree(st,p.id)-lnOthers(p.id,i):0;
+  return `<div class="lineform">
+    ${many?`<div class="top-row"><b style="flex:1">Item ${i+1}</b><button class="x" data-act="ln-rm" data-i="${i}" aria-label="Remove item ${i+1}">×</button></div>`:''}
+    <div class="pick-row">${photoOf(p)?`<img class="thumb" src="${photoOf(p)}" alt="">`:''}<select class="inp" id="ln-pid-${i}" data-lnl="pid" data-i="${i}" aria-label="Item">${productOptions(l.pid)}</select></div>
+    ${p&&LN.dir==='out'?`<div class="${num(l.qty)>free?'warn':'note'}">${Math.max(0,free)} available ${multiLoc()?`at ${esc(locName(LN.loc))}`:'in your stock'}${lnOthers(p.id,i)?' after the other lines':''}${multiLoc()?(o=>o?`<br>${o}`:'')(locs().filter(x=>x.id!==LN.loc&&atL(s,x.id)>0).map(x=>`${esc(x.name)} has ${atL(s,x.id)}`).join(' · ')):''}</div>`:''}
+    <div class="grid2"><label class="field"><span>Vials</span><input id="ln-qty-${i}" data-lnl="qty" data-i="${i}" inputmode="numeric" value="${esc(l.qty)}"></label>
+    ${LN.kind==='buy'?`<label class="field"><span>Price per vial (CAD)</span><input id="ln-price-${i}" data-lnl="price" data-i="${i}" inputmode="decimal" value="${esc(l.price)}" placeholder="0.00"></label>`:''}</div></div>`}
+function renderLN(){const st=stats(),n=LN.lines.filter(l=>l.pid).length;
   body().innerHTML=`
   <div class="seg" role="group" aria-label="Direction" style="display:grid">${[['out',`${PARTNER} borrows from me`],['in',`I borrow from ${PARTNER}`]].map(([v,lb])=>`<button data-act="ln-set" data-k="dir" data-v="${v}" aria-pressed="${LN.dir===v}">${lb}</button>`).join('')}</div>
   ${multiLoc()?`<h2>${LN.dir==='out'?'Vials come from':'Vials go to'}</h2>${locSeg('ln-loc',LN.loc)}`:''}
-  <label class="field"><span>Item</span><select id="ln-pid" data-ln="pid">${productOptions(LN.pid)}</select></label>
-  ${p&&LN.dir==='out'?`<div class="${num(LN.qty)>freeHere+ownOut?'warn':'note'}">${Math.max(0,freeHere+ownOut)} available ${multiLoc()?`at ${esc(locName(LN.loc))}`:'in your stock'}${multiLoc()?(o=>o?`<br>${o}`:'')(locs().filter(x=>x.id!==LN.loc&&atL(s,x.id)>0).map(x=>`${esc(x.name)} has ${atL(s,x.id)}`).join(' · ')):''}</div>`:''}
-  <div class="grid2"><label class="field"><span>Vials</span><input id="ln-qty" data-ln="qty" inputmode="numeric" value="${esc(LN.qty)}"></label>
-  <label class="field"><span>Date</span><input type="date" id="ln-date" data-ln="date" value="${esc(LN.date)}"></label></div>
   <h2>How it’s settled</h2>
   <div class="seg" role="group" aria-label="Trade or purchase" style="display:grid">${[['trade','Trade · give back the same'],['buy','Purchase · agreed price']].map(([v,lb])=>`<button data-act="ln-set" data-k="kind" data-v="${v}" aria-pressed="${LN.kind===v}">${lb}</button>`).join('')}</div>
-  ${LN.kind==='buy'?`<div class="lineform"><label class="field"><span>Agreed price per vial (CAD)</span><input id="ln-price" data-ln="price" inputmode="decimal" value="${esc(LN.price)}" placeholder="0.00"></label>
-    <div class="seg" role="group" aria-label="Paid">${[[true,'Paid'],[false,'Not paid yet']].map(([v,lb])=>`<button data-act="ln-paid" data-v="${v}" aria-pressed="${LN.paid===v}">${lb}</button>`).join('')}</div>
+  <h2>${LN.id?'Item':'Items'}</h2>
+  ${LN.lines.map((l,i)=>lnLine(l,i,st)).join('')}
+  ${LN.id?'':`<button class="btn block" data-act="ln-add">+ Add another item</button>`}
+  ${LN.kind==='buy'?`<div class="lineform"><div class="seg" role="group" aria-label="Paid">${[[true,'Paid'],[false,'Not paid yet']].map(([v,lb])=>`<button data-act="ln-paid" data-v="${v}" aria-pressed="${LN.paid===v}">${lb}</button>`).join('')}</div>
     <div class="totals" id="ln-totals">${lnTotals()}</div></div>`
   :`<div class="note">${LN.dir==='out'?`${PARTNER} will give you back the same number of the same product. Until then it shows as owed to you, and the vials are out of your stock.`:`You’ll give ${PARTNER} back the same number of the same product. Until then it shows as owed to him. The vials are in your stock meanwhile.`}</div>`}
-  <label class="field"><span>Note (optional)</span><input id="ln-note" data-ln="note" value="${esc(LN.note)}"></label>
-  <button class="btn primary block" data-act="ln-save">${LN.id?'Save changes':'Save'}</button>`}
-function lnTotals(){const p=prod(LN.pid),q=num(LN.qty),pr=num(LN.price),tot=q*pr;
+  <div class="grid2"><label class="field"><span>Date</span><input type="date" id="ln-date" data-ln="date" value="${esc(LN.date)}"></label>
+  <label class="field"><span>Note (optional)</span><input id="ln-note" data-ln="note" value="${esc(LN.note)}"></label></div>
+  <button class="btn primary block" data-act="ln-save">${LN.id?'Save changes':n>1?`Save ${n} items`:'Save'}</button>`}
+function lnTotals(){const ls=LN.lines.filter(l=>l.pid),tot=sum(ls,l=>num(l.qty)*num(l.price));
   if(LN.dir==='in')return `<div class="line grand"><span>You pay ${PARTNER}</span><span class="money">${cad(tot)}</span></div><div class="note">This price becomes your cost for these vials.</div>`;
-  const avg=p?stats().get(p.id).avg:0,cost=q*avg,pl=tot-cost;
-  return `<div class="line"><span>${PARTNER} pays you</span><b class="money">${cad(tot)}</b></div><div class="line"><span>Your cost (${q} × ${cad(avg)})</span><b class="money">${cad(cost)}</b></div>
+  const st=stats(),cost=sum(ls,l=>num(l.qty)*st.get(l.pid).avg),pl=tot-cost,one=ls.length===1?ls[0]:null;
+  return `<div class="line"><span>${PARTNER} pays you</span><b class="money">${cad(tot)}</b></div><div class="line"><span>Your cost${one?` (${num(one.qty)} × ${cad(st.get(one.pid).avg)})`:''}</span><b class="money">${cad(cost)}</b></div>
   <div class="line grand"><span>${pl>=0?'Profit':'Loss'}</span><span class="money" style="color:${r2(pl)<0?'var(--bad)':'var(--good)'}">${cad(pl)}</span></div><div class="note">Counted in your Financials once it’s marked paid.</div>`}
 function saveLN(){if(!LOADED.has('loans'))return toast('Still loading — try again in a moment');
-  if(!LN.pid)return toast('Choose an item');const q=num(LN.qty);if(!(q>0)||Math.round(q)!==q)return toast('Enter a whole number of vials');
-  if(LN.kind==='buy'&&!(num(LN.price)>=0&&String(LN.price).trim()!==''))return toast('Enter the price you agreed');
+  const many=LN.lines.length>1,nm=i=>many?`Item ${i+1}: `:'';
+  /* extra lines left on "Choose an item…" are skipped */
+  const lines=LN.lines.map((l,i)=>({...l,i})).filter((l,_,a)=>l.pid||a.length===1);
+  if(!lines.length||!lines[0].pid)return toast(many?'Choose at least one item':'Choose an item');
+  for(const l of lines){const q=num(l.qty);if(!(q>0)||Math.round(q)!==q)return toast(nm(l.i)+'Enter a whole number of vials');
+    if(LN.kind==='buy'&&!(num(l.price)>=0&&String(l.price).trim()!==''))return toast(nm(l.i)+'Enter the price you agreed')}
   const ex=LN.id?(S.loans||[]).find(x=>x.id===LN.id):null;
-  if(ex&&ex.kind==='trade'&&LN.kind==='trade'&&q<loanRet(ex))return toast(`${loanRet(ex)} have already been returned`);
-  const doc={id:LN.id||uid(),dir:LN.dir,productId:LN.pid,name:label(prod(LN.pid)),qty:q,kind:LN.kind,loc:okLoc(LN.loc)?LN.loc:MAIN_LOC,date:LN.date||today(),note:LN.note.trim(),createdAt:ex?.createdAt||Date.now()};
-  keepLoc('nova-loan-loc',doc.loc);
-  if(LN.kind==='buy'){doc.price=r2(num(LN.price));doc.paid=!!LN.paid;doc.paidDate=LN.paid?(ex&&ex.paid&&ex.paidDate?ex.paidDate:today()):null}
-  else doc.returns=ex&&ex.returns?ex.returns:[];
-  if(ex){Object.keys(ex).forEach(k=>delete ex[k]);Object.assign(ex,doc)}else S.loans.push(doc);
-  commit();closeSheet();toast('Saved')}
+  if(ex&&ex.kind==='trade'&&LN.kind==='trade'&&num(lines[0].qty)<loanRet(ex))return toast(`${loanRet(ex)} have already been returned`);
+  const loc=okLoc(LN.loc)?LN.loc:MAIN_LOC,now=Date.now();keepLoc('nova-loan-loc',loc);
+  lines.forEach((l,k)=>{
+    const doc={id:ex?LN.id:uid(),dir:LN.dir,productId:l.pid,name:label(prod(l.pid)),qty:num(l.qty),kind:LN.kind,loc,date:LN.date||today(),note:LN.note.trim(),createdAt:ex?.createdAt||now-k};
+    if(LN.kind==='buy'){doc.price=r2(num(l.price));doc.paid=!!LN.paid;doc.paidDate=LN.paid?(ex&&ex.paid&&ex.paidDate?ex.paidDate:today()):null}
+    else doc.returns=ex&&ex.returns?ex.returns:[];
+    if(ex){Object.keys(ex).forEach(k=>delete ex[k]);Object.assign(ex,doc)}else S.loans.push(doc)});
+  commit();closeSheet();toast(lines.length>1?`Saved ${lines.length} items`:'Saved')}
 function openRet(id){const l=(S.loans||[]).find(x=>x.id===id);if(!l)return;RT={id,qty:String(loanLeft(l)),date:today(),loc:okLoc(locOf(l))?locOf(l):MAIN_LOC};
   openSheet(l.dir==='out'?`${PARTNER} returned vials`:`I returned vials`,renderRT)}
 function renderRT(){const l=(S.loans||[]).find(x=>x.id===RT.id);if(!l)return closeSheet();const here=esc(locName(RT.loc));
@@ -1722,6 +1739,8 @@ document.addEventListener('click',e=>{
     case 'rt-loc':RT.loc=b.dataset.v;renderRT();break;
     case 'ln-loc':LN.loc=b.dataset.v;keepLoc('nova-loan-loc',LN.loc);renderLN();break;
     case 'ln-save':saveLN();break;
+    case 'ln-add':LN.lines.push(lnBlank());renderLN();{const el=$('#ln-pid-'+(LN.lines.length-1));if(el)el.focus()}break;
+    case 'ln-rm':LN.lines.splice(i,1);if(!LN.lines.length)LN.lines.push(lnBlank());renderLN();break;
     case 'loan-pay':{const l=(S.loans||[]).find(x=>x.id===b.dataset.id);if(l){l.paid=true;l.paidDate=today();commit();toast(`Marked paid · ${cad(loanAmt(l))}`)}break}
     case 'loan-unpay':{if(!armed(b,'Tap again'))return;const l=(S.loans||[]).find(x=>x.id===b.dataset.id);if(l){l.paid=false;l.paidDate=null;commit();toast('Marked unpaid')}break}
     case 'ret-open':openRet(b.dataset.id);break;
@@ -1772,7 +1791,8 @@ document.addEventListener('input',e=>{
   if(PR&&d.prl){PR.lines[+d.i][d.prl]=t.value;return}
   if(TH&&d.thu){TH.units[d.thu]=t.value;const el=$('#th-totals');if(el)el.innerHTML=thTotals(thCalc());return}
   if(TH&&d.th){TH[d.th]=t.value;const el=$('#th-totals');if(el)el.innerHTML=thTotals(thCalc());return}
-  if(LN&&d.ln&&d.ln!=='pid'){LN[d.ln]=t.value;const el=$('#ln-totals');if(el)el.innerHTML=lnTotals();return}
+  if(LN&&d.ln){LN[d.ln]=t.value;return}
+  if(LN&&d.lnl&&d.lnl!=='pid'){LN.lines[+d.i][d.lnl]=t.value;const el=$('#ln-totals');if(el)el.innerHTML=lnTotals();return}
   if(RT&&d.rt){RT[d.rt]=t.value;return}
   if(MV&&d.mv&&d.mv!=='pick'){MV[d.mv]=t.value;return}
   if(MV&&d.mvl){MV.lines[+d.i][d.mvl]=t.value;const btn=document.querySelector('[data-act="mv-save"]');if(btn)btn.textContent=`Move ${plural(sum(MV.lines,l=>l.qty),'item')} to ${locName(MV.to)}`;return}
@@ -1794,7 +1814,7 @@ document.addEventListener('change',async e=>{
   const t=e.target,d=t.dataset;
   if(t.name==='impmode'&&IMP){IMP.mode=t.value;return}
   if(PF&&d.pfl==='pid'){const i=+d.i;if(t.value==='__new'){NI={line:i,name:'',strength:'',category:'peptide',price:'',photo:null};renderPF();return}const o=PF.lines[i];PF.lines[i]=Object.assign(newLine(t.value),{qty:o.qty,cost:o.cost,for:o.for||'me',paid:o.paid!==false,recv:o.recv??'0'});renderPF();return}
-  if(LN&&d.ln==='pid'){LN.pid=t.value;renderLN();return}
+  if(LN&&d.lnl==='pid'){LN.lines[+d.i].pid=t.value;renderLN();return}
   if(MV&&d.mv==='pick'){MV.pick=t.value;MV.qty='1';renderMV();return}
   if(SF&&d.sf==='pick'){SF.pick=t.value;const p=prod(t.value);SF.price=p&&num(p.price)?String(p.price):'';renderSF();return}
   if(AF&&d.af==='pid'){AF.pid=t.value;AF.edit=null;renderAF();return}
