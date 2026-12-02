@@ -334,6 +334,41 @@ a.btn{text-decoration:none;display:inline-flex;align-items:center}
 .gate .glink{display:block;width:100%;background:none;border:0;color:#5fe0ec;font:600 15px var(--f-body);padding:12px;cursor:pointer}
 .gate .gerr{background:#3f1a22;color:#ffb3b3;border-radius:12px;padding:10px 12px;margin:0 0 12px;font:500 14px var(--f-body);text-align:left}
 .gate textarea{white-space:pre;overflow:auto;width:100%;font:12px ui-monospace,Menlo,Consolas,monospace;background:#0b1631;color:#cfe;border:1px solid #22355f;border-radius:12px;padding:10px;text-align:left;resize:none}
+/* ---- v5.0: batch (lot) numbers ---- */
+.cart-item{border-bottom:1px dashed var(--line)}
+.cart-item:last-child{border-bottom:0}
+.cart-item .cart-line{border-bottom:0}
+.lotrow{display:flex;flex-wrap:wrap;gap:4px 8px;align-items:center;font-size:12.5px;color:var(--muted);padding:0 0 8px}
+.lotrow:empty{display:none}
+.lotrow .btn{min-height:30px;padding:4px 10px;font-size:12.5px}
+.lotlab{font-size:10.5px;font-weight:800;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+.lottxt{color:var(--fg);font-weight:600;overflow-wrap:anywhere}
+.lottag{color:var(--teal);font-weight:600}
+.pill.lotnote{background:var(--warn-soft);color:var(--warn)}
+.lotedit{display:grid;gap:8px;padding:10px;background:var(--surface-2);border:1px solid var(--line);border-radius:12px;width:100%}
+.lotedit .opt{display:flex;align-items:center;gap:10px}
+.lotedit .opt>span{flex:1;min-width:0;color:var(--fg);font-weight:600;font-size:13.5px}
+.lotedit .opt small{display:block;color:var(--muted);font-weight:500;font-size:12px}
+.lotedit .opt input{width:76px;flex:none;min-height:38px;padding:6px 8px;text-align:center}
+.btrow{display:flex;gap:8px;align-items:end}
+.btrow .field input,#tg-code{text-transform:uppercase}
+.btrow .field input::placeholder,#tg-code::placeholder{text-transform:none}
+.btrow .field input.need{border-color:var(--warn);background:var(--warn-soft)}
+.btrow .field input:disabled{opacity:1;color:var(--muted);font-weight:700}
+.btn.natog{min-height:44px}
+.btn.natog[aria-pressed="true"]{background:var(--navy);border-color:var(--navy);color:#fff}
+.lothint{font-size:12.5px;color:var(--fg)}
+.lothint:empty{display:none}
+button.line.lotbtn{width:100%;background:none;border:0;border-bottom:1px dashed var(--line);font:inherit;color:inherit;text-align:left;cursor:pointer}
+button.line.lotbtn:last-child{border-bottom:0}
+.linkbtn{background:none;border:0;padding:0;font:inherit;font-weight:700;color:var(--teal);text-decoration:underline;cursor:pointer}
+.lotbadge{flex:none;width:44px;height:44px;border-radius:10px;display:grid;place-items:center;font:800 11px var(--f-display);letter-spacing:.08em;background:var(--teal-soft);color:var(--teal)}
+.lotpop{position:fixed;inset:0;z-index:90;background:rgba(8,17,42,.55);display:grid;place-items:center;padding:20px}
+.lotpop-card{background:var(--surface);color:var(--fg);border-radius:18px;padding:18px;max-width:420px;width:100%;display:grid;gap:10px;box-shadow:var(--shadow);border-top:6px solid var(--warn)}
+.lotpop-h{font:800 18px var(--f-display);color:var(--warn)}
+.lotpop-lot{font-weight:700}
+.lotpop-note{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--warn-soft);border-radius:12px;padding:12px 14px;font-size:15px;line-height:1.45}
+textarea.inp{min-height:84px;resize:vertical;font:inherit}
 </style>
 </head>
 <body>
