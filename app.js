@@ -1140,6 +1140,9 @@ function savePA(){const p=S.purchases.find(x=>x.id===PA.id);if(!p)return closeSh
   if(a.d)p.discountPct=a.d;else delete p.discountPct;
   if(a.credits.length)p.credits=a.credits;else delete p.credits;
   commit();closeSheet();toast('Purchase updated');}
+/* Qty box with − / + buttons (v5.2). The buttons change the box and fire its normal input event,
+   so tapping and typing go through exactly the same code. Not wrapped in a <label>: a label would pass taps on its text to the − button. */
+const stepper=(inp,min=1)=>`<div class="stepper"><button type="button" class="stp" data-act="step" data-d="-1" data-min="${min}" aria-label="One less">−</button>${inp}<button type="button" class="stp" data-act="step" data-d="1" data-min="${min}" aria-label="One more">+</button></div>`;
 function renderPF(){
   const c=calcPF(),usesUSD=PF.lines.some(l=>l.cur==='USD')||PF.shipCur==='USD';
   body().innerHTML=`
@@ -1157,13 +1160,13 @@ function renderPF(){
       <div class="seg" role="group" aria-label="Kit or single">${['kit','single'].map(v=>`<button data-act="pf-set" data-k="mode" data-v="${v}" data-i="${i}" aria-pressed="${l.mode===v}">${v==='kit'?'Kit (10)':'Single'}</button>`).join('')}</div>
       <div class="seg" role="group" aria-label="Currency">${['USD','CAD'].map(v=>`<button data-act="pf-set" data-k="cur" data-v="${v}" data-i="${i}" aria-pressed="${l.cur===v}">${v}</button>`).join('')}</div>
     </div>
-    <div class="grid2"><label class="field"><span>Qty (${l.mode==='kit'?'kits':'units'})</span><input id="pf-qty-${i}" data-pfl="qty" data-i="${i}" inputmode="decimal" value="${esc(l.qty)}"></label>
+    <div class="grid2"><div class="field"><span>Qty (${l.mode==='kit'?'kits':'units'})</span>${stepper(`<input id="pf-qty-${i}" data-pfl="qty" data-i="${i}" inputmode="decimal" value="${esc(l.qty)}" aria-label="Qty">`)}</div>
     <label class="field"><span>Cost per ${l.mode==='kit'?'kit':'unit'} (${l.cur})</span><input id="pf-cost-${i}" data-pfl="cost" data-i="${i}" inputmode="decimal" value="${esc(l.cost)}" placeholder="0.00"></label></div>
     <div class="calc" data-calc="${i}">${calcText(cl,p)}</div>
     <div class="opts" style="align-items:center"><span class="note" style="font-weight:700">For</span>
       <div class="seg" role="group" aria-label="Who this item is for">${[['me','Me'],['tristan',PARTNER]].map(([v,lb])=>`<button data-act="pf-set" data-k="for" data-v="${v}" data-i="${i}" aria-pressed="${(l.for||'me')===v}">${lb}</button>`).join('')}</div>
       <div class="seg" role="group" aria-label="Paid to supplier">${[[true,'Paid'],[false,'Not paid']].map(([v,lb])=>`<button data-act="pf-paid" data-v="${v}" data-i="${i}" aria-pressed="${l.paid!==false===v}">${lb}</button>`).join('')}</div></div>
-    <div class="opts" style="align-items:end"><label class="field" style="flex:1"><span>Received so far (${cl.units?plural(cl.units,unitWord(p))+' ordered':'units'})</span><input id="pf-recv-${i}" data-pfl="recv" data-i="${i}" inputmode="numeric" value="${esc(l.recv??'0')}"></label>
+    <div class="opts" style="align-items:end"><div class="field" style="flex:1"><span>Received so far (${cl.units?plural(cl.units,unitWord(p))+' ordered':'units'})</span>${stepper(`<input id="pf-recv-${i}" data-pfl="recv" data-i="${i}" inputmode="numeric" value="${esc(l.recv??'0')}" aria-label="Received so far">`,0)}</div>
       <button class="btn sm" data-act="pf-recvall" data-i="${i}">All arrived</button></div></div>`}).join('')}
   <button class="btn" data-act="pf-add">+ Add another item</button>
   <div class="note">Items only go into your stock once they’re received. ${PARTNER}’s items never go into your stock: he pays full price plus his share of shipping.</div>
@@ -1260,17 +1263,17 @@ function renderSF(){
   <h2>Add items</h2>
   <div class="lineform">
     <div class="pick-row">${photoOf(pp)?`<img class="thumb" src="${photoOf(pp)}" alt="">`:''}<select class="inp" id="sf-pick" data-sf="pick" aria-label="Item">${productOptions(SF.pick,{sale:SF})}</select></div>
-    <div class="grid2"><label class="field"><span>Qty (${unitWord(pp)}s)</span><input id="sf-qty" data-sf="qty" inputmode="numeric" value="${esc(SF.qty)}"></label>
+    <div class="grid2"><div class="field"><span>Qty (${unitWord(pp)}s)</span>${stepper(`<input id="sf-qty" data-sf="qty" inputmode="numeric" value="${esc(SF.qty)}" aria-label="Qty">`)}</div>
     <label class="field"><span>Price each (CAD)</span><input id="sf-price" data-sf="price" inputmode="decimal" value="${esc(SF.price)}" placeholder="0.00"></label></div>
     ${pp?`<div class="${num(SF.qty)>left?'warn':'note'}">${Math.max(0,left)} available${multiLoc()?` at ${esc(locName(SF.loc))}`:''}${num(st.get(pp.id).pendAt[SF.loc])?` · ${num(st.get(pp.id).pendAt[SF.loc])} pending in other open orders`:''}${num(SF.qty)>left?` · you can still add it as a back-order`:''}${multiLoc()&&elsewhere(pp.id)?`<br>${elsewhere(pp.id)}`:''}</div>`:''}
     <button class="btn teal" data-act="sf-add" ${SF.pick?'':'disabled'}>Add to sale</button>
   </div>
   ${!anyStock&&!SF.lines.length?`<div class="note">Nothing is in stock right now. You can still start an open order — it can be finished once the stock comes in.</div>`:''}
   <h2>This sale</h2>
-  <div class="panel">${SF.lines.length?SF.lines.map((l,i)=>`<div class="cart-item"><div class="cart-line"><div class="cart-name">${photoOf(prod(l.pid))?`<img class="thumb sm" src="${photoOf(prod(l.pid))}" alt="">`:''}<div><b>${esc(label(prod(l.pid)))}</b><small>${cad(num(l.qty)*num(l.price))}</small></div></div>
-    <input class="inp" id="sf-lq-${i}" data-sfl="qty" data-i="${i}" inputmode="numeric" value="${esc(l.qty)}" aria-label="Quantity">
-    <input class="inp" id="sf-lp-${i}" data-sfl="price" data-i="${i}" inputmode="decimal" value="${esc(l.price)}" aria-label="Price each">
-    <button class="x" data-act="sf-rm" data-i="${i}" aria-label="Remove">×</button></div><div class="lotrow" id="sf-lot-${i}">${sfLotRow(i,plan[i])}</div></div>`).join(''):`<div class="note">No items yet. Pick from the list above — add as many as you like.</div>`}</div>
+  <div class="panel">${SF.lines.length?SF.lines.map((l,i)=>`<div class="cart-item"><div class="cart-head"><div class="cart-name">${photoOf(prod(l.pid))?`<img class="thumb sm" src="${photoOf(prod(l.pid))}" alt="">`:''}<div><b>${esc(label(prod(l.pid)))}</b><small>${cad(num(l.qty)*num(l.price))}</small></div></div>
+    <button class="x" data-act="sf-rm" data-i="${i}" aria-label="Remove">×</button></div>
+    <div class="grid2 cart-ctrls"><div class="field"><span>Qty</span>${stepper(`<input class="inp" id="sf-lq-${i}" data-sfl="qty" data-i="${i}" inputmode="numeric" value="${esc(l.qty)}" aria-label="Quantity">`)}</div>
+    <label class="field"><span>Price each</span><input class="inp" id="sf-lp-${i}" data-sfl="price" data-i="${i}" inputmode="decimal" value="${esc(l.price)}" aria-label="Price each"></label></div><div class="lotrow" id="sf-lot-${i}">${sfLotRow(i,plan[i])}</div></div>`).join(''):`<div class="note">No items yet. Pick from the list above — add as many as you like.</div>`}</div>
   <label class="field"><span>Discount % (type any amount)</span><input id="sf-disc" data-sf="discount" inputmode="decimal" value="${esc(SF.discount)}"></label>
   <div class="chips">${[[0,'No discount'],[20,'20% · 10-vial deal']].map(([v,l])=>`<button class="chip" data-act="sf-disc" data-v="${v}" aria-pressed="${num(SF.discount)===v}">${l}</button>`).join('')}</div>
   <label class="field"><span>Note (optional)</span><input id="sf-note" data-sf="note" value="${esc(SF.note)}"></label>
@@ -1980,6 +1983,10 @@ document.addEventListener('click',e=>{
     case 'pf-shipcur':PF.shipCur=b.dataset.v;renderPF();break;
     case 'pf-save':savePF();break;
     case 'pf-paid':PF.lines[i].paid=b.dataset.v==='true';renderPF();break;
+    case 'step':{const inp=b.parentElement.querySelector('input');if(!inp)break;const mn=num(b.dataset.min),d=num(b.dataset.d),cur=num(inp.value);
+      let v=Math.round((cur+d)*1000)/1000;if(v<mn)v=Math.max(cur,mn);if(d<0&&cur<=mn)v=cur;
+      if(inp.dataset.pfl==='recv'){const u=num(calcPF().lines[+inp.dataset.i]?.units);if(v>u)v=u}
+      if(String(inp.value).trim()==='')v=mn;else if(v===cur)break;inp.value=String(v);inp.dispatchEvent(new Event('input',{bubbles:true}));break}
     case 'pf-recvall':{const cl=calcPF().lines[i];PF.lines[i].recv=String(cl.units||0);renderPF();break}
     case 'edit-purchase':openPurchase(b.dataset.id);break;
     case 'pr-open':openRecv(b.dataset.id);break;
@@ -2088,7 +2095,7 @@ document.addEventListener('input',e=>{
   if(PF&&d.pfl&&d.pfl!=='pid'){PF.lines[+d.i][d.pfl]=t.value;updatePF();return}
   if(SF&&d.sf&&d.sf!=='pick'){SF[d.sf]=t.value;if(d.sf==='discount'){$('#sf-totals').innerHTML=sfTotals(sfCalc());document.querySelectorAll('[data-act="sf-disc"]').forEach(c=>c.setAttribute('aria-pressed',num(c.dataset.v)===num(t.value)))}return}
   if(SF&&d.sflot!=null){const l=SF.lines[+d.sflot];if(!l)return;if(!Array.isArray(l.lots))l.lots=[];SF.lotEdit=+d.sflot;const c=normLot(d.code);let e=l.lots.find(x=>normLot(x.code)===c);if(!e)l.lots.push(e={code:c,qty:''});e.qty=t.value;sfLotRefresh();return}
-  if(SF&&d.sfl){const sl=SF.lines[+d.i];sl[d.sfl]=t.value;if(d.sfl==='qty'){if(Array.isArray(sl.lots)&&sl.lots.filter(x=>num(x.qty)>0).length===1&&SF.lotEdit!==+d.i)sl.lots=[{code:sl.lots.find(x=>num(x.qty)>0).code,qty:t.value}];sfLotRefresh()}$('#sf-totals').innerHTML=sfTotals(sfCalc());const sm=t.closest('.cart-line')?.querySelector('.cart-name small');const l=SF.lines[+d.i];if(sm)sm.textContent=cad(num(l.qty)*num(l.price));return}
+  if(SF&&d.sfl){const sl=SF.lines[+d.i];sl[d.sfl]=t.value;if(d.sfl==='qty'){if(Array.isArray(sl.lots)&&sl.lots.filter(x=>num(x.qty)>0).length===1&&SF.lotEdit!==+d.i)sl.lots=[{code:sl.lots.find(x=>num(x.qty)>0).code,qty:t.value}];sfLotRefresh()}$('#sf-totals').innerHTML=sfTotals(sfCalc());const sm=t.closest('.cart-item')?.querySelector('.cart-name small');const l=SF.lines[+d.i];if(sm)sm.textContent=cad(num(l.qty)*num(l.price));return}
   if(AF&&d.af&&d.af!=='pid'&&d.af!=='reason'){AF[d.af]=t.value;if(d.af==='qty'){const btn=document.querySelector('[data-act="af-save"]');const p=prod(AF.pid);if(btn)btn.textContent=`${AF.dir==='out'?'Pull':'Add'} ${num(AF.qty)||''} ${unitWord(p)}${num(AF.qty)==1?'':'s'}`}return}
   if(AF&&d.pe){AF.edit[d.pe]=t.value;return}
   if(AF&&d.tg){AF.tag[d.tg]=t.value;return}

@@ -210,6 +210,18 @@ nav.tabs a[aria-current="page"] svg{stroke-width:2.2}
 .thumb.sm{width:36px;height:36px;border-radius:8px}
 .cart-name{display:flex;gap:8px;align-items:center;min-width:0}
 .cart-name>div{min-width:0}
+.cart-name b{overflow-wrap:break-word}
+.cart-head{display:flex;gap:8px;align-items:center;justify-content:space-between;padding:10px 0 6px}
+.cart-head .cart-name{flex:1}
+.cart-head b{font-size:14px;display:block}
+.cart-head small{font-size:12px;color:var(--muted)}
+.cart-ctrls{padding:0 0 10px}
+.stepper{display:flex;align-items:stretch;min-width:0}
+.stepper input,.stepper .inp{flex:1;min-width:2.5em;text-align:center;border-radius:0;border-left:0;border-right:0;padding-left:4px;padding-right:4px}
+.stp{flex:none;width:44px;min-height:44px;border:1px solid var(--line);background:var(--surface-2);color:var(--fg);font-size:22px;font-weight:700;line-height:1;cursor:pointer;touch-action:manipulation;-webkit-user-select:none;user-select:none}
+.stp:first-child{border-radius:11px 0 0 11px}
+.stp:last-child{border-radius:0 11px 11px 0}
+.stp:active{background:var(--teal-soft);color:var(--teal)}
 .pick-row{display:flex;gap:10px;align-items:center}
 .pick-row select{flex:1;min-width:0}
 .empty-photo{display:grid!important;place-items:center;align-content:center;gap:8px;color:var(--muted);font-size:13px;background:var(--surface-2)!important}
