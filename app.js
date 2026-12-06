@@ -362,7 +362,7 @@ function renderPR(){const p=S.purchases.find(x=>x.id===PR.id);if(!p)return close
     <div class="top-row"><b style="flex:1">${esc(lineName(i))}</b>${isTri(i)?triPill:''}</div>
     <div class="note">${i.mode==='kit'?`${i.qty} kit${i.qty==1?'':'s'} · `:''}${plural(u,unitWord(prod(i.productId)))} ordered · ${cad(i.lineCAD)}</div>
     <div class="opts" style="align-items:end">
-      <label class="field" style="flex:1"><span>Received so far</span><input id="pr-r-${ix}" data-prl="recv" data-i="${ix}" inputmode="numeric" value="${esc(l.recv)}"></label>
+      <div class="field" style="flex:1"><span>Received so far</span>${stepper(`<input id="pr-r-${ix}" data-prl="recv" data-i="${ix}" inputmode="numeric" value="${esc(l.recv)}" aria-label="Received so far">`,0,u)}</div>
       <button class="btn sm" data-act="pr-all1" data-i="${ix}">All ${u}</button><button class="btn sm ghost" data-act="pr-none1" data-i="${ix}">None</button></div>
     <div class="seg" role="group" aria-label="Paid to supplier">${[[true,'Paid'],[false,'Not paid']].map(([v,lb])=>`<button data-act="pr-paid" data-i="${ix}" data-v="${v}" aria-pressed="${l.paid===v}">${lb}</button>`).join('')}</div></div>`}).join('')}
   <button class="btn primary block" data-act="pr-save">Save</button>`}
@@ -522,14 +522,14 @@ function renderMV(){const st=stats(),pp=prod(MV.pick),s=pp?st.get(pp.id):null,ha
   <h2>Items to move</h2>
   <div class="lineform">
     <div class="pick-row">${photoOf(pp)?`<img class="thumb" src="${photoOf(pp)}" alt="">`:''}<select class="inp" id="mv-pick" data-mv="pick" aria-label="Item">${mvOptions(st)}</select></div>
-    <div class="grid2"><label class="field"><span>Qty (${unitWord(pp)}s)</span><input id="mv-qty" data-mv="qty" inputmode="numeric" value="${esc(MV.qty)}"></label>
+    <div class="grid2"><div class="field"><span>Qty (${unitWord(pp)}s)</span>${stepper(`<input id="mv-qty" data-mv="qty" inputmode="numeric" value="${esc(MV.qty)}" aria-label="Qty">`)}</div>
     <div class="field"><span>&nbsp;</span><button class="btn" data-act="mv-max" ${pp&&have>0?'':'disabled'}>All ${pp&&have>0?have:''}</button></div></div>
     ${pp?`<div class="${num(MV.qty)>have?'warn':'note'}">${Math.max(0,have)} at ${esc(locName(MV.from))}${MV.lines.some(l=>l.pid===pp.id)?' after the ones already added':''}${num(s.pendAt[MV.from])?` · ${num(s.pendAt[MV.from])} set aside there for open orders`:''}</div>`:''}
     <button class="btn teal" data-act="mv-add" ${MV.pick?'':'disabled'}>Add</button>
   </div>
-  <div class="panel">${MV.lines.length?MV.lines.map((l,i)=>`<div class="cart-line" style="grid-template-columns:minmax(0,1fr) 80px 36px"><div class="cart-name">${photoOf(prod(l.pid))?`<img class="thumb sm" src="${photoOf(prod(l.pid))}" alt="">`:''}<div><b>${esc(label(prod(l.pid)))}</b><small>${atL(st.get(l.pid),MV.from)} at ${esc(locName(MV.from))}</small></div></div>
-    <input class="inp" id="mv-lq-${i}" data-mvl="qty" data-i="${i}" inputmode="numeric" value="${esc(l.qty)}" aria-label="Quantity">
-    <button class="x" data-act="mv-rm" data-i="${i}" aria-label="Remove">×</button></div>`).join(''):`<div class="note">No items yet. Pick an item above and tap Add. You can move several at once.</div>`}</div>
+  <div class="panel">${MV.lines.length?MV.lines.map((l,i)=>`<div class="cart-item"><div class="cart-head"><div class="cart-name">${photoOf(prod(l.pid))?`<img class="thumb sm" src="${photoOf(prod(l.pid))}" alt="">`:''}<div><b>${esc(label(prod(l.pid)))}</b><small>${atL(st.get(l.pid),MV.from)} at ${esc(locName(MV.from))}</small></div></div>
+    <button class="x" data-act="mv-rm" data-i="${i}" aria-label="Remove">×</button></div>
+    <div class="grid2 cart-ctrls"><div class="field"><span>Qty</span>${stepper(`<input class="inp" id="mv-lq-${i}" data-mvl="qty" data-i="${i}" inputmode="numeric" value="${esc(l.qty)}" aria-label="Quantity">`)}</div></div></div>`).join(''):`<div class="note">No items yet. Pick an item above and tap Add. You can move several at once.</div>`}</div>
   <div class="grid2"><label class="field"><span>Date</span><input type="date" id="mv-date" data-mv="date" value="${esc(MV.date)}"></label>
   <label class="field"><span>Note (optional)</span><input id="mv-note" data-mv="note" value="${esc(MV.note)}"></label></div>
   <div class="note">Moving stock doesn’t change any money figures. It only changes where the vials are.</div>
@@ -663,9 +663,9 @@ function renderTH(){const c=thCalc();if(!c.p||!c.t)return closeSheet();const w=t
   body().innerHTML=`<div class="note">${esc(fmtDate(c.p.date))}${c.p.supplier?' · '+esc(c.p.supplier):''} · His items at cost</div>
   <h2>What you’re handing over</h2>
   ${w.map(x=>`<div class="lineform"><b>${esc(label(prod(x.pid)))}</b><div class="note">${x.ordered} ordered · ${x.got} arrived · ${x.gave} handed over already</div>
-    ${x.wait?`<label class="field"><span>Handing over now (up to ${x.wait})</span><input id="th-u-${esc(x.pid)}" data-thu="${esc(x.pid)}" inputmode="numeric" value="${esc(TH.units[x.pid])}"></label>`:`<div class="note">Nothing waiting to hand over.</div>`}</div>`).join('')}
+    ${x.wait?`<div class="field"><span>Handing over now (up to ${x.wait})</span>${stepper(`<input id="th-u-${esc(x.pid)}" data-thu="${esc(x.pid)}" inputmode="numeric" value="${esc(TH.units[x.pid])}" aria-label="Handing over now">`,0,x.wait)}</div>`:`<div class="note">Nothing waiting to hand over.</div>`}</div>`).join('')}
   <h2>Labelling</h2>
-  <div class="lineform"><label class="field"><span>How many vials are you labelling for him?</span><input id="th-lab" data-th="labelled" inputmode="numeric" value="${esc(TH.labelled)}" placeholder="0"></label>
+  <div class="lineform"><div class="field"><span>How many vials are you labelling for him?</span>${stepper(`<input id="th-lab" data-th="labelled" inputmode="numeric" value="${esc(TH.labelled)}" placeholder="0" aria-label="Vials labelled">`,0)}</div>
   <div class="grid2"><label class="field"><span>Labelling per vial (CAD)</span><input id="th-rate" data-th="rate" inputmode="decimal" value="${esc(TH.rate)}"></label>
   <label class="field"><span>Date</span><input type="date" id="th-date" data-th="date" value="${esc(TH.date)}"></label></div>
   <div class="note">Labelling is counted as your income once ${PARTNER} pays for the order.</div></div>
@@ -715,7 +715,7 @@ function lnLine(l,i,st){const p=prod(l.pid),s=p?st.get(p.id):null,many=LN.lines.
     ${many?`<div class="top-row"><b style="flex:1">Item ${i+1}</b><button class="x" data-act="ln-rm" data-i="${i}" aria-label="Remove item ${i+1}">×</button></div>`:''}
     <div class="pick-row">${photoOf(p)?`<img class="thumb" src="${photoOf(p)}" alt="">`:''}<select class="inp" id="ln-pid-${i}" data-lnl="pid" data-i="${i}" aria-label="Item">${productOptions(l.pid)}</select></div>
     ${p&&LN.dir==='out'?`<div class="${num(l.qty)>free?'warn':'note'}">${Math.max(0,free)} available ${multiLoc()?`at ${esc(locName(LN.loc))}`:'in your stock'}${lnOthers(p.id,i)?' after the other lines':''}${multiLoc()?(o=>o?`<br>${o}`:'')(locs().filter(x=>x.id!==LN.loc&&atL(s,x.id)>0).map(x=>`${esc(x.name)} has ${atL(s,x.id)}`).join(' · ')):''}</div>`:''}
-    <div class="grid2"><label class="field"><span>Vials</span><input id="ln-qty-${i}" data-lnl="qty" data-i="${i}" inputmode="numeric" value="${esc(l.qty)}"></label>
+    <div class="grid2"><div class="field"><span>Vials</span>${stepper(`<input id="ln-qty-${i}" data-lnl="qty" data-i="${i}" inputmode="numeric" value="${esc(l.qty)}" aria-label="Vials">`)}</div>
     ${LN.kind==='buy'?`<label class="field"><span>Price per vial (CAD)</span><input id="ln-price-${i}" data-lnl="price" data-i="${i}" inputmode="decimal" value="${esc(l.price)}" placeholder="0.00"></label>`:''}</div>
     ${p?lnLotField(l,i):''}</div>`}
 function renderLN(){const st=stats(),n=LN.lines.filter(l=>l.pid).length;
@@ -768,7 +768,7 @@ function openRet(id){const l=(S.loans||[]).find(x=>x.id===id);if(!l)return;RT={i
 function renderRT(){const l=(S.loans||[]).find(x=>x.id===RT.id);if(!l)return closeSheet();const here=esc(locName(RT.loc));
   body().innerHTML=`<div class="note">${num(l.qty)} × ${esc(label(prod(l.productId)))} · ${loanLeft(l)} still owed back</div>
   ${multiLoc()?`<h2>${l.dir==='out'?'Where are you putting them?':'Where are you taking them from?'}</h2>${locSeg('rt-loc',RT.loc)}${l.dir==='in'?`<div class="note">${Math.max(0,atL(stats().get(l.productId),RT.loc))} at ${here}</div>`:''}`:''}
-  <div class="grid2"><label class="field"><span>Vials returned</span><input id="rt-qty" data-rt="qty" inputmode="numeric" value="${esc(RT.qty)}"></label>
+  <div class="grid2"><div class="field"><span>Vials returned</span>${stepper(`<input id="rt-qty" data-rt="qty" inputmode="numeric" value="${esc(RT.qty)}" aria-label="Vials returned">`,1,loanLeft(l))}</div>
   <label class="field"><span>Date</span><input type="date" id="rt-date" data-rt="date" value="${esc(RT.date)}"></label></div>
   <div class="note">${l.dir==='out'?`Returned vials go back into your stock${multiLoc()?` at ${here}`:''}.`:`Returned vials come out of your stock${multiLoc()?` at ${here}`:''}.`}</div>
   <button class="btn primary block" data-act="rt-save">Save</button>`}
@@ -824,7 +824,7 @@ function renderCT(){const p=prod(CT.pid);if(!p)return closeSheet();const x=shelf
   <div class="eq">${ln('',`Your stock${multiLoc()?here:' on hand'}`,String(x.yours))}${x.tri?ln('+',`${PARTNER}’s vials waiting to hand over`,String(x.tri)):''}${ln('=',`Expected on the shelf${here}`,String(x.expect),1)}</div>
   <div class="note">${pend?`${pend} of yours${here} are set aside for open orders (still on the shelf). `:''}${others.length?`Not counted here: ${others.join(', ')}. `:''}${s.lentOut?`${s.lentOut} lent to ${PARTNER} (not on the shelf). `:''}${s.borrowIn?`${s.borrowIn} borrowed from ${PARTNER} are included. `:''}${s.onOrder&&CT.loc===MAIN_LOC?`${s.onOrder} still on order (not arrived). `:''}</div>
   <h2>Your count</h2>
-  <div class="lineform"><div class="grid2"><label class="field"><span>How many are on the shelf?</span><input id="ct-n" data-ct="counted" inputmode="numeric" value="${esc(CT.counted)}" placeholder="0"></label>
+  <div class="lineform"><div class="grid2"><div class="field"><span>How many are on the shelf?</span>${stepper(`<input id="ct-n" data-ct="counted" inputmode="numeric" value="${esc(CT.counted)}" placeholder="0" aria-label="Counted on the shelf">`,0)}</div>
   <label class="field"><span>Date</span><input type="date" id="ct-date" data-ct="date" value="${esc(CT.date)}"></label></div>
   <div id="ct-diff">${ctDiff(x)}</div></div>
   <button class="btn primary block" data-act="ct-save">Save count</button>
@@ -1142,7 +1142,8 @@ function savePA(){const p=S.purchases.find(x=>x.id===PA.id);if(!p)return closeSh
   commit();closeSheet();toast('Purchase updated');}
 /* Qty box with − / + buttons (v5.2). The buttons change the box and fire its normal input event,
    so tapping and typing go through exactly the same code. Not wrapped in a <label>: a label would pass taps on its text to the − button. */
-const stepper=(inp,min=1)=>`<div class="stepper"><button type="button" class="stp" data-act="step" data-d="-1" data-min="${min}" aria-label="One less">−</button>${inp}<button type="button" class="stp" data-act="step" data-d="1" data-min="${min}" aria-label="One more">+</button></div>`;
+const stepper=(inp,min=1,max='',blank='')=>{const a=`data-act="step" data-min="${min}" data-max="${max}" data-blank="${blank}"`;
+  return `<div class="stepper"><button type="button" class="stp" ${a} data-d="-1" aria-label="One less">−</button>${inp}<button type="button" class="stp" ${a} data-d="1" aria-label="One more">+</button></div>`};
 function renderPF(){
   const c=calcPF(),usesUSD=PF.lines.some(l=>l.cur==='USD')||PF.shipCur==='USD';
   body().innerHTML=`
@@ -1304,8 +1305,8 @@ function sfLotRow(i,pl){if(!pl)return'';const l=SF.lines[i],q=Math.max(0,Math.ro
   if(SF.lotEdit===i){const opts=lotOpts(pl.book);pl.alloc.forEach(a=>{if(!opts.some(o=>o.code===a.code))opts.push({code:a.code,qty:0})});
     const val=c=>{const a=(l.lots||[]).find(x=>normLot(x.code)===c);return a?String(a.qty):''};
     return `<div class="lotedit"><div class="lotlab">Split across batches · ${plural(q,'vial')}</div>
-      ${opts.map(o=>`<label class="opt"><span>${esc(lotName(o.code))}${noteP(o.code)}<small>${optInfo(o)}</small></span>
-        <input class="inp" data-sflot="${i}" data-code="${esc(o.code)}" inputmode="numeric" value="${esc(val(o.code))}" placeholder="0" aria-label="Vials from ${esc(lotName(o.code))}"></label>`).join('')}
+      ${opts.map(o=>`<div class="opt"><span>${esc(lotName(o.code))}${noteP(o.code)}<small>${optInfo(o)}</small></span>
+        ${stepper(`<input class="inp" data-sflot="${i}" data-code="${esc(o.code)}" inputmode="numeric" value="${esc(val(o.code))}" placeholder="0" aria-label="Vials from ${esc(lotName(o.code))}">`,0)}</div>`).join('')}
       <div class="note" id="sf-lotsum-${i}">${sfLotSum(i)}</div>
       <div class="row"><button class="btn sm primary" data-act="sf-lot-done" data-i="${i}">Done</button></div></div>`}
   if(pl.need)return `<div class="lotedit choose"><div class="lotlab">Which batch? · ${plural(q,'vial')}</div>
@@ -1391,7 +1392,7 @@ function renderAF(){
   <div class="lineform">
     <div class="seg" role="group" aria-label="Direction">${[['out','Pull out'],['in','Add in']].map(([v,l])=>`<button data-act="af-dir" data-v="${v}" aria-pressed="${AF.dir===v}">${l}</button>`).join('')}</div>
     ${multiLoc()?`<div class="field"><span>${AF.dir==='out'?'Pull from':'Add to'}</span>${locSeg('af-loc',AF.loc)}</div>${p&&AF.dir==='out'?`<div class="note">${atL(s,AF.loc)} at ${esc(locName(AF.loc))}</div>`:''}`:''}
-    <div class="grid2"><label class="field"><span>Qty (${unitWord(p)}s)</span><input id="af-qty" data-af="qty" inputmode="numeric" value="${esc(AF.qty)}"></label>
+    <div class="grid2"><div class="field"><span>Qty (${unitWord(p)}s)</span>${stepper(`<input id="af-qty" data-af="qty" inputmode="numeric" value="${esc(AF.qty)}" aria-label="Qty">`)}</div>
     <label class="field"><span>Reason</span><select id="af-reason" data-af="reason">${reasons.map(r=>`<option value="${r}" ${AF.reason===r?'selected':''}>${REASONS[r]}</option>`).join('')}</select></label></div>
     ${AF.pid&&isPep(AF.pid)?afLotField(AF.pid):''}
     <div class="grid2"><label class="field"><span>Date</span><input type="date" id="af-date" data-af="date" value="${esc(AF.date)}"></label>
@@ -1430,7 +1431,7 @@ function afBatches(p){const bk=lotBook(p.id),gone=bk.all.filter(b=>b.qty<=0&&!is
   ${bk.untagged?`<div class="lineform"><b>Add batch numbers to stock you already have</b>
     <div class="note">${plural(bk.untagged,'vial')} ${bk.untagged==1?'has':'have'} no batch # yet. Tag as many as you know — the rest can stay without one.</div>
     <div class="grid2"><label class="field"><span>Batch #</span><input id="tg-code" data-tg="code" value="${esc(T.code)}" placeholder="Batch #" autocomplete="off" autocapitalize="characters" spellcheck="false"></label>
-    <label class="field"><span>Vials (up to ${bk.untagged})</span><input id="tg-qty" data-tg="qty" inputmode="numeric" value="${esc(T.qty)}" placeholder="${bk.untagged}"></label></div>
+    <div class="field"><span>Vials (up to ${bk.untagged})</span>${stepper(`<input id="tg-qty" data-tg="qty" inputmode="numeric" value="${esc(T.qty)}" placeholder="${bk.untagged}" aria-label="Vials to tag">`,1,bk.untagged,bk.untagged)}</div></div>
     <label class="field"><span>Internal note (optional)</span><input id="tg-note" data-tg="note" value="${esc(T.note)}" placeholder="Only you see this"></label>
     <button class="btn teal" data-act="tg-save">Tag vials</button></div>`:''}`}
 function afLotField(pid){const bk=lotBook(pid),L=AF.lot||'';let opts;
@@ -1983,10 +1984,11 @@ document.addEventListener('click',e=>{
     case 'pf-shipcur':PF.shipCur=b.dataset.v;renderPF();break;
     case 'pf-save':savePF();break;
     case 'pf-paid':PF.lines[i].paid=b.dataset.v==='true';renderPF();break;
-    case 'step':{const inp=b.parentElement.querySelector('input');if(!inp)break;const mn=num(b.dataset.min),d=num(b.dataset.d),cur=num(inp.value);
-      let v=Math.round((cur+d)*1000)/1000;if(v<mn)v=Math.max(cur,mn);if(d<0&&cur<=mn)v=cur;
-      if(inp.dataset.pfl==='recv'){const u=num(calcPF().lines[+inp.dataset.i]?.units);if(v>u)v=u}
-      if(String(inp.value).trim()==='')v=mn;else if(v===cur)break;inp.value=String(v);inp.dispatchEvent(new Event('input',{bubbles:true}));break}
+    case 'step':{const inp=b.parentElement.querySelector('input');if(!inp)break;const ds=b.dataset,d=num(ds.d),mn=num(ds.min);
+      let mx=ds.max!==''&&ds.max!=null?num(ds.max):Infinity;if(inp.dataset.pfl==='recv')mx=num(calcPF().lines[+inp.dataset.i]?.units);
+      const empty=String(inp.value).trim()==='',cur=empty?(ds.blank!==''&&ds.blank!=null?num(ds.blank):0):num(inp.value);
+      let v=Math.min(mx,Math.max(mn,Math.round((cur+d)*1000)/1000));if(d<0&&v>cur||d>0&&v<cur)v=cur;
+      if(!empty&&v===cur)break;inp.value=String(v);inp.dispatchEvent(new Event('input',{bubbles:true}));break}
     case 'pf-recvall':{const cl=calcPF().lines[i];PF.lines[i].recv=String(cl.units||0);renderPF();break}
     case 'edit-purchase':openPurchase(b.dataset.id);break;
     case 'pr-open':openRecv(b.dataset.id);break;
