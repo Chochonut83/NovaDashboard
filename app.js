@@ -29,7 +29,10 @@ const slug=s=>String(s).toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/
 const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,8);
 const initials=s=>String(s).trim().split(/\s+/).slice(0,2).map(w=>w[0]||'').join('').toUpperCase()||'?';
 const prod=id=>S.products.find(p=>p.id===id);
-const photoOf=p=>p?(S.photos[p.id]||(window.NOVA_PHOTOS||{})[p.id]||null):null;
+/* v5.4: a built-in photo is found by item id, or else by name + strength (NOVA_PHOTO_NAMES in photos.js) for items added with "+ Item". */
+const photoKey=p=>(String(p.name||'')+(p.strength||'')).toLowerCase().replace(/[^a-z0-9]/g,'').replace(/(mg|ml)$/,'');
+const builtinPhoto=p=>{if(!p)return null;const B=window.NOVA_PHOTOS||{};return B[p.id]||B[(window.NOVA_PHOTO_NAMES||{})[photoKey(p)]]||null};
+const photoOf=p=>p?(S.photos[p.id]||builtinPhoto(p)):null;
 const label=p=>p?(p.name+(p.strength?' '+p.strength:'')):'Unknown item';
 /* Purchase discount % and credits (v4.4). Stored line costs stay as entered; the reduction is applied when reading.
    Purchases saved before v4.4 have neither field, so they read as 0 and nothing about them changes. */
@@ -1406,7 +1409,7 @@ function renderAF(){
     <div class="grid2"><label class="field"><span>Sale price (CAD)</span><input id="pe-price" data-pe="price" inputmode="decimal" value="${esc(AF.edit.price)}"></label>
     <label class="field"><span>Type</span><select id="pe-cat" data-pe="category">${Object.entries(CAT_LABEL).map(([v,l])=>`<option value="${v}" ${AF.edit.category===v?'selected':''}>${l}</option>`).join('')}</select></label></div>
     <div class="row"><label class="btn" for="pe-photo">${photoOf(p)?'Change photo':'Add photo'}</label><input id="pe-photo" type="file" accept="image/*" hidden>
-    ${S.photos[p.id]?`<button class="btn ghost" data-act="pe-photo-reset">${(window.NOVA_PHOTOS||{})[p.id]?'Use original photo':'Remove photo'}</button>`:''}</div>
+    ${S.photos[p.id]?`<button class="btn ghost" data-act="pe-photo-reset">${builtinPhoto(p)?'Use original photo':'Remove photo'}</button>`:''}</div>
     <div class="row" style="justify-content:space-between"><button class="btn" data-act="pe-save">Save details</button>
     ${s.bought+s.sold+s.adjIn+s.adjOut+s.pending+s.onOrder+s.lentOut+s.borrowIn===0&&!S.purchases.some(x=>(x.items||[]).some(i=>i.productId===p.id))&&!(S.loans||[]).some(x=>x.productId===p.id)?`<button class="btn danger" data-act="del" data-col="products" data-id="${esc(p.id)}">Delete item</button>`:''}</div></div>
     ${hist.length?`<h2>Adjustments</h2><div class="panel"><div class="lines">${hist.map(adjRow).join('')}</div></div>`:''}`:''}`;
