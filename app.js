@@ -438,7 +438,7 @@ const custKey=n=>String(n||'').trim().toLowerCase();
 const custLevel=n=>{const k=custKey(n);return k?(S.customers||[]).find(c=>custKey(c.name)===k)||null:null};
 const levelPrice=(n,pid)=>{const c=custLevel(n),v=c&&c.prices?c.prices[pid]:undefined;return v!=null&&v!==''&&num(v)>0?num(v):null};
 const priceFor=(n,pid)=>{const lp=levelPrice(n,pid);if(lp!=null)return lp;const p=prod(pid);return p?num(p.price):0};
-const levelTxt=c=>c?[num(c.discountPct)?`${pct(num(c.discountPct))} off`:'',Object.keys(c.prices||{}).length?plural(Object.keys(c.prices).length,'set price'):''].filter(Boolean).join(' · '):'';
+const levelTxt=c=>c?[num(c.discountPct)?`${pct(num(c.discountPct))} off`:'',Object.keys(c.prices||{}).length?plural(Object.keys(c.prices).length,'set price'):'',c.phone?'online ✓':''].filter(Boolean).join(' · '):'';
 /* re-price a sale form for its customer: lines still at the catalog or a level price follow the customer; a typed price stays */
 function sfApplyLevel(){if(!SF)return false;const k=custKey(SF.customer);if(k===SF.levelKey)return false;SF.levelKey=k;const c=custLevel(SF.customer);let ch=false;
   SF.lines.forEach(l=>{const p=prod(l.pid),cat=p?num(p.price):0;if(l.lvl||num(l.price)===cat){const np=priceFor(SF.customer,l.pid);if(num(l.price)!==np){l.price=String(np);ch=true}l.lvl=levelPrice(SF.customer,l.pid)!=null}});
@@ -505,10 +505,12 @@ function salesList(){
 /* v5.6: price level sheet for one customer */
 let CL=null;
 function openCL(name){if(!LOADED.has('customers'))return toast('Still loading — try again in a moment');const c=custLevel(name);
-  CL={name:c?c.name:String(name||'').trim(),disc:c&&num(c.discountPct)?String(num(c.discountPct)):'',prices:Object.entries((c&&c.prices)||{}).map(([pid,v])=>({pid,price:String(v)})),pick:'',back:!!SF};
+  CL={name:c?c.name:String(name||'').trim(),phone:c&&c.phone?String(c.phone):'',disc:c&&num(c.discountPct)?String(num(c.discountPct)):'',prices:Object.entries((c&&c.prices)||{}).map(([pid,v])=>({pid,price:String(v)})),pick:'',back:!!SF};
   if(!CL.name)return toast('Enter the customer’s name first');openSheet('Price level · '+CL.name,renderCL)}
 function renderCL(){body().innerHTML=`<div class="note">Fills in new sales for <b>${esc(CL.name)}</b>. Items without a set price use their normal price. You can still change any price or the discount on a sale. Sales already saved don’t change.</div>
   <label class="field"><span>Standing discount (%)</span><input id="cl-disc" data-cl="disc" inputmode="decimal" value="${esc(CL.disc)}" placeholder="0"></label>
+  <label class="field"><span>Phone number · for online orders</span><input id="cl-phone" data-cl="phone" type="tel" inputmode="tel" value="${esc(CL.phone)}" placeholder="416-555-1234" autocomplete="off"></label>
+  <div class="note">Online orders (calculator app) get this pricing only when the customer types <b>this name and this phone number</b>. Without a phone number it applies to sales you enter here only.</div>
   <h2>Set prices</h2>
   ${CL.prices.map((r,i)=>{const p=prod(r.pid);return `<div class="lineform"><div class="top-row"><b style="flex:1">${esc(label(p))}</b><button class="x" data-act="cl-rm" data-i="${i}" aria-label="Remove">×</button></div>
     <label class="field"><span>Price each (CAD) · normally ${cad(num(p?.price))}</span><input id="cl-p-${i}" data-clp="${i}" inputmode="decimal" value="${esc(r.price)}" placeholder="0.00"></label></div>`}).join('')||'<div class="note">No set prices yet.</div>'}
@@ -518,10 +520,11 @@ function renderCL(){body().innerHTML=`<div class="note">Fills in new sales for <
   ${custLevel(CL.name)?'<button class="btn danger block" data-act="cl-del">Remove price level</button>':''}
   <button class="btn ghost block" data-act="cl-back">${CL.back?'Back to the sale':'Cancel'}</button>`}
 function saveCL(remove){const d=remove?0:num(CL.disc);if(!remove&&(d<0||d>100||!/^\s*\d*([.,]\d*)?\s*$/.test(CL.disc)))return toast('Discount must be between 0 and 100%');
+  const ph=remove?'':String(CL.phone||'').trim();if(ph&&normPhone(ph).length<7)return toast('Check the phone number');
   const prices={};if(!remove)for(const r of CL.prices){if(!r.pid)continue;if(!(num(r.price)>0))return toast(`Enter a price for ${label(prod(r.pid))}`);prices[r.pid]=r2(num(r.price))}
   let c=custLevel(CL.name);const n=Object.keys(prices).length;
   if(!d&&!n){if(c)S.customers=S.customers.filter(x=>x!==c)}
-  else{if(!c)S.customers.push(c={id:uid(),name:CL.name,createdAt:Date.now()});if(d)c.discountPct=r2(d);else delete c.discountPct;if(n)c.prices=prices;else delete c.prices}
+  else{if(!c)S.customers.push(c={id:uid(),name:CL.name,createdAt:Date.now()});if(d)c.discountPct=r2(d);else delete c.discountPct;if(n)c.prices=prices;else delete c.prices;if(ph)c.phone=ph;else delete c.phone}
   commit();toast(!d&&!n?'Price level removed':'Price level saved');clBack()}
 function clBack(){const back=CL&&CL.back&&SF;CL=null;if(back){SF.levelKey=null;if(!SF.id)sfApplyLevel();else SF.levelKey=custKey(SF.customer);openSheet(SF.id?'Open order':'New sale',renderSF)}else closeSheet()}
 
@@ -2438,7 +2441,9 @@ const webPending=()=>(S.webOrders||[]).filter(w=>WST(w)==='pending');
 const webOf=id=>(S.webOrders||[]).find(w=>w.id===id);
 const normName=n=>String(n||'').trim().toLowerCase().replace(/\s+/g,' ');
 async function sha256hex(t){const b=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(t));return [...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,'0')).join('')}
-const levelCode=n=>sha256hex('nova-level|'+normName(n));
+/* v5.7: a price level is published only with a phone number, under a code made from the name AND the phone, so knowing a name alone shows nothing. */
+const normPhone=p=>String(p||'').replace(/\D/g,'').slice(-10);
+const levelCode=(n,p)=>sha256hex('nova-level|'+normName(n)+'|'+normPhone(p));
 /* In stock / Low (3 or fewer available) / Out, from what's available (on hand − open orders − pending online orders) */
 function shopStock(){const st=stats(),out={};ONLINE.forEach(e=>{const pid=onlineLink(e.k);if(!pid)return;const a=st.get(pid).available;out[e.k]=a<=0?'out':a<=3?'low':'in'});return out}
 /* Publish the public summary: only what changed, and only after Conan saved something (commit) or tapped Publish. */
@@ -2452,7 +2457,7 @@ async function publishShop(force){
     const want=new Map();
     for(const c of S.customers||[]){const d=num(c.discountPct),p={};
       ONLINE.forEach(e=>{const pid=onlineLink(e.k),v=pid&&c.prices?c.prices[pid]:undefined;if(v!=null&&v!==''&&num(v)>0)p[e.k]=r2(num(v))});
-      if(!(d>0)&&!Object.keys(p).length)continue;const h=await levelCode(c.name);if(!want.has(h))want.set(h,{d:r2(Math.min(100,Math.max(0,d))),p})}
+      if(!(d>0)&&!Object.keys(p).length)continue;if(normPhone(c.phone).length<7)continue;const h=await levelCode(c.name,c.phone);if(!want.has(h))want.set(h,{d:r2(Math.min(100,Math.max(0,d))),p})}
     for(const [h,b] of want)if(PUB.levels.get(h)!==canon(b)){jobs.push(()=>DB.doc('shopLevels/'+h).set(b));PUB.levels.set(h,canon(b))}
     for(const h of [...PUB.levels.keys()])if(!want.has(h)){jobs.push(()=>DB.doc('shopLevels/'+h).delete());PUB.levels.delete(h)}
     if(jobs.length)await pool(jobs);return true})();
@@ -2601,7 +2606,8 @@ function renderShop(){if(!SH)return;const st=shopStock(),unl=ONLINE.filter(e=>!o
   <div class="grid2"><button class="btn primary" data-act="sh-url">Save</button><button class="btn" data-act="sh-test" ${SHOPCFG.mailUrl&&SHOPCFG.mailKey?'':'disabled'}>Send a test email</button></div>
   ${SH.test?`<div class="${SH.test.startsWith('✓')?'okbox':'warnbox'}">${esc(SH.test)}</div>`:''}
   <h2>3 · What customers see</h2>
-  <div class="note">${PUB.at?`Last published ${esc(fmtDate(ymd(new Date(PUB.at))))} ${esc(new Date(PUB.at).toLocaleTimeString('en-CA',{hour:'numeric',minute:'2-digit'}))} · `:'Not published yet · '}Stock and price levels update by themselves whenever you save something here (opening the app never changes anything). Price levels come from <b>+ Price level</b> on each customer, matched to the exact name a customer types (capitals and extra spaces don’t matter).</div>
+  <div class="note">${PUB.at?`Last published ${esc(fmtDate(ymd(new Date(PUB.at))))} ${esc(new Date(PUB.at).toLocaleTimeString('en-CA',{hour:'numeric',minute:'2-digit'}))} · `:'Not published yet · '}Stock and price levels update by themselves whenever you save something here (opening the app never changes anything). Price levels come from <b>+ Price level</b> on each customer. Online, a customer gets theirs only when they type the same <b>name and phone number</b> (capitals, spaces and dashes don’t matter).</div>
+  ${(n=>n?`<div class="warn">${plural(n,'price level')} ${n>1?'have':'has'} no phone number, so ${n>1?'they don’t':'it doesn’t'} apply to online orders. Add one with Edit price level on the customer.</div>`:'')((S.customers||[]).filter(c=>(num(c.discountPct)>0||Object.keys(c.prices||{}).length)&&normPhone(c.phone).length<7).length)}
   <button class="btn primary block" data-act="sh-pub">Publish stock &amp; price levels now</button>
   ${unl.length?`<div class="warn">${plural(unl.length,'price-list item')} ${unl.length>1?'aren’t':'isn’t'} linked to one of your items, so customers won’t see stock for ${unl.length>1?'them':'it'}. Pick the matching item below.</div>`:''}
   <div class="panel">${ONLINE.map(e=>`<div class="lineform"><div class="top-row"><b style="flex:1">${esc(e.n)} ${esc(e.s)}${e.anc?' <small class="note">ancillary</small>':''}</b>${pillOf(e.k)}</div>
