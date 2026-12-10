@@ -435,7 +435,11 @@ function applyPR(gs){const p=S.purchases.find(x=>x.id===PR.id);if(!p)return clos
    Collection `customers` {id, name, discountPct?, prices?:{productId:price}, createdAt}, matched by name (case-insensitive).
    Saved only when Conan sets one up; existing sales are never changed. */
 const custKey=n=>String(n||'').trim().toLowerCase();
-const custLevel=n=>{const k=custKey(n);return k?(S.customers||[]).find(c=>custKey(c.name)===k)||null:null};
+/* v5.8: a customers record holds contact details (phone, email, note) and/or a price level. */
+const custRec=n=>{const k=custKey(n);return k?(S.customers||[]).find(c=>custKey(c.name)===k)||null:null};
+const hasLevel=c=>!!c&&(num(c.discountPct)>0||Object.keys(c.prices||{}).length>0);
+const custLevel=n=>{const c=custRec(n);return hasLevel(c)?c:null};
+const custSales=n=>{const k=custKey(n);return k?S.sales.filter(s=>custKey(s.customer)===k):[]};
 const levelPrice=(n,pid)=>{const c=custLevel(n),v=c&&c.prices?c.prices[pid]:undefined;return v!=null&&v!==''&&num(v)>0?num(v):null};
 const priceFor=(n,pid)=>{const lp=levelPrice(n,pid);if(lp!=null)return lp;const p=prod(pid);return p?num(p.price):0};
 const levelTxt=c=>c?[num(c.discountPct)?`${pct(num(c.discountPct))} off`:'',Object.keys(c.prices||{}).length?plural(Object.keys(c.prices).length,'set price'):'',c.phone?'online ✓':''].filter(Boolean).join(' · '):'';
@@ -446,9 +450,11 @@ function sfApplyLevel(){if(!SF)return false;const k=custKey(SF.customer);if(k===
   if(SF.discAuto||(!num(SF.discount)&&d)){const nd=String(d);if(nd!==String(num(SF.discount)))ch=true;SF.discount=nd;SF.discAuto=!!d}
   if(SF.pick){const np=priceFor(SF.customer,SF.pick),v=np?String(np):'';if(v!==SF.price){SF.price=v;ch=true}}
   return ch}
-function customers(filter){
+function customers(filter,withRecs){
   const map=new Map();
   S.sales.filter(filter).forEach(s=>{const n=String(s.customer||'Walk-in').trim()||'Walk-in',k=n.toLowerCase();if(!map.has(k))map.set(k,{name:n,sales:[]});map.get(k).sales.push(s)});
+  // v5.8: customers added by hand (no sales yet) are listed too
+  if(withRecs)(S.customers||[]).forEach(r=>{const k=custKey(r.name);if(!k)return;if(!map.has(k))map.set(k,{name:String(r.name).trim(),sales:[]});else map.get(k).name=String(r.name).trim()});
   const arr=[...map.values()];
   arr.forEach(c=>{c.sales.sort(byDateDesc);c.paid=sum(c.sales.filter(s=>ST(s)==='completed'&&isPaid(s)),s=>s.total);c.owed=sum(c.sales.filter(s=>ST(s)==='completed'&&!isPaid(s)),s=>s.total);c.last=c.sales[0]?.date||''});
   return arr.sort((a,b)=>String(b.last).localeCompare(String(a.last)));
@@ -463,8 +469,8 @@ function vSales(){
   <div class="sale-actions"><button class="btn sm ghost" data-act="shop-open">Online orders setup</button>${SHOPCFG_LOADED&&!SHOPCFG.mailUrl?'<span class="note">Email isn’t set up yet</span>':''}</div>
   ${opens.length?`<h2>Open orders · waiting for pickup</h2><div class="list">${opens.map(cardOpen).join('')}</div>`:''}
   ${pastWeb()}
-  <h2>Customers</h2>
-  <div class="toolbar"><input class="search" id="salesQ" type="search" placeholder="Search customers" value="${esc(S.salesQ)}" aria-label="Search customers">
+  <div class="head"><h2>Customers</h2><button class="btn sm" data-act="cust-new">+ New customer</button></div>
+  <div class="toolbar"><input class="search" id="salesQ" type="search" placeholder="Search name, phone or email" value="${esc(S.salesQ)}" aria-label="Search customers">
   <div class="chips">${[['all','All'],['completed','Finished'],['cancelled','Cancelled']].map(([k,l])=>`<button class="chip" data-act="salesF" data-v="${k}" aria-pressed="${salesF()===k}">${l}${k==='cancelled'?` (${S.sales.filter(s=>ST(s)==='cancelled').length})`:''}</button>`).join('')}</div></div>
   <div class="list" id="sales-list">${salesList()}</div>`;
 }
@@ -493,40 +499,67 @@ function saleRow(s){
 let SALES_F='all';const salesF=()=>SALES_F;
 function salesList(){
   const q=S.salesQ.trim().toLowerCase(),F=salesF();
-  const cs=customers(s=>F==='all'?ST(s)!=='open':ST(s)===F).filter(c=>!q||c.name.toLowerCase().includes(q));
+  const cs=customers(s=>F==='all'?ST(s)!=='open':ST(s)===F,F==='all').filter(c=>{if(!q)return true;const r=custRec(c.name);return c.name.toLowerCase().includes(q)||(r&&(String(r.email||'').toLowerCase().includes(q)||(q.replace(/\D/g,'').length>=3&&String(r.phone||'').replace(/\D/g,'').includes(q.replace(/\D/g,'')))))});
   if(!cs.length&&F==='cancelled')return empty('No cancelled orders','Orders you cancel show here.');
-  if(!cs.length)return S.sales.some(s=>ST(s)!=='open')?empty('No matching customers','Try another name.'):empty('No finished sales yet','Tap New sale. Save it as an open order until pickup, or finish it right away.');
-  return cs.map(c=>{const lv=custLevel(c.name);return `<details class="card"><summary><div class="avatar">${esc(initials(c.name))}</div>
-    <div class="sum-main"><b>${esc(c.name)}</b><small>${plural(c.sales.length,'sale')} · last ${esc(fmtDate(c.last))}${c.owed?` · <span style="color:var(--bad);font-weight:700">owes ${cad(c.owed)}</span>`:''}</small>${lv?`<small class="pills"><span class="pill paid">Price level</span> ${esc(levelTxt(lv))}</small>`:''}</div>
-    <div class="sum-amt">${cad(c.paid+c.owed)}</div>${chev}</summary>
-    <div class="detail"><div class="sale-actions"><button class="btn sm" data-act="cl-open" data-name="${esc(c.name)}">${lv?'Edit price level':'+ Price level'}</button></div>${c.sales.map(saleRow).join('')}</div></details>`}).join('');
+  if(!cs.length)return S.sales.some(s=>ST(s)!=='open')||(S.customers||[]).length?empty('No matching customers','Try another name.'):empty('No finished sales yet','Tap New sale. Save it as an open order until pickup, or finish it right away.');
+  return cs.map(c=>{const lv=custLevel(c.name),r=custRec(c.name);return `<details class="card"><summary><div class="avatar">${esc(initials(c.name))}</div>
+    <div class="sum-main"><b>${esc(c.name)}</b><small>${c.sales.length?`${plural(c.sales.length,'sale')} · last ${esc(fmtDate(c.last))}`:'No sales yet'}${c.owed?` · <span style="color:var(--bad);font-weight:700">owes ${cad(c.owed)}</span>`:''}</small>${lv?`<small class="pills"><span class="pill paid">Price level</span> ${esc(levelTxt(lv))}</small>`:''}</div>
+    <div class="sum-amt">${c.sales.length?cad(c.paid+c.owed):''}</div>${chev}</summary>
+    <div class="detail">${r&&(r.phone||r.email||r.note)?`<div class="note">${[r.phone?`<a href="tel:${esc(String(r.phone).replace(/[^\d+]/g,''))}">${esc(r.phone)}</a>`:'',r.email?`<a href="mailto:${esc(r.email)}">${esc(r.email)}</a>`:''].filter(Boolean).join(' · ')}${r.note?`<br>${esc(r.note)}`:''}</div>`:''}
+    <div class="sale-actions"><button class="btn sm" data-act="cl-open" data-name="${esc(c.name)}">Edit customer${lv?'':' · price level'}</button><button class="btn sm ghost" data-act="sale-for" data-name="${esc(c.name)}">+ New sale</button></div>${c.sales.map(saleRow).join('')}</div></details>`}).join('');
 }
 
 /* v5.6: price level sheet for one customer */
 let CL=null;
-function openCL(name){if(!LOADED.has('customers'))return toast('Still loading — try again in a moment');const c=custLevel(name);
-  CL={name:c?c.name:String(name||'').trim(),phone:c&&c.phone?String(c.phone):'',disc:c&&num(c.discountPct)?String(num(c.discountPct)):'',prices:Object.entries((c&&c.prices)||{}).map(([pid,v])=>({pid,price:String(v)})),pick:'',back:!!SF};
-  if(!CL.name)return toast('Enter the customer’s name first');openSheet('Price level · '+CL.name,renderCL)}
-function renderCL(){body().innerHTML=`<div class="note">Fills in new sales for <b>${esc(CL.name)}</b>. Items without a set price use their normal price. You can still change any price or the discount on a sale. Sales already saved don’t change.</div>
+function openCL(name,isNew){if(!LOADED.has('customers'))return toast('Still loading — try again in a moment');
+  const nm=String(name||'').trim(),c=isNew?null:custRec(nm);if(!isNew&&!nm)return toast('Enter the customer’s name first');
+  CL={isNew:!!isNew,orig:isNew?'':(c?c.name:nm),name:c?c.name:nm,phone:c&&c.phone?String(c.phone):'',email:c&&c.email?String(c.email):'',note:c&&c.note?String(c.note):'',
+    disc:c&&num(c.discountPct)?String(num(c.discountPct)):'',prices:Object.entries((c&&c.prices)||{}).map(([pid,v])=>({pid,price:String(v)})),pick:'',back:!!SF};
+  openSheet(isNew?'New customer':'Customer · '+CL.name,renderCL)}
+function renderCL(){const rec=CL.orig?custRec(CL.orig):null,ns=CL.orig?custSales(CL.orig).length:0;
+  body().innerHTML=`${CL.isNew?'':`<div class="note">${ns?`${plural(ns,'sale')} under this name.`:'No sales yet.'}</div>`}
+  <h2>Contact</h2>
+  <label class="field"><span>Name</span><input id="cl-name" data-cl="name" value="${esc(CL.name)}" placeholder="Customer name" autocomplete="off"></label>
+  ${ns?'<div class="note">Changing the name also changes it on their past sales (you’ll be asked to confirm).</div>':''}
+  <div class="grid2"><label class="field"><span>Phone</span><input id="cl-phone" data-cl="phone" type="tel" inputmode="tel" value="${esc(CL.phone)}" placeholder="416-555-1234" autocomplete="off"></label>
+  <label class="field"><span>Email</span><input id="cl-email" data-cl="email" type="email" inputmode="email" value="${esc(CL.email)}" placeholder="name@example.com" autocomplete="off"></label></div>
+  <label class="field"><span>Notes (only you see these)</span><textarea class="inp" id="cl-note" data-cl="note" rows="2">${esc(CL.note)}</textarea></label>
+  <h2>Price level</h2>
+  <div class="note">Fills in new sales for this customer. Items without a set price use their normal price; you can still change any price or the discount on a sale. Sales already saved don’t change. Online orders get this pricing only when the customer types <b>this name and phone number</b>.</div>
   <label class="field"><span>Standing discount (%)</span><input id="cl-disc" data-cl="disc" inputmode="decimal" value="${esc(CL.disc)}" placeholder="0"></label>
-  <label class="field"><span>Phone number · for online orders</span><input id="cl-phone" data-cl="phone" type="tel" inputmode="tel" value="${esc(CL.phone)}" placeholder="416-555-1234" autocomplete="off"></label>
-  <div class="note">Online orders (calculator app) get this pricing only when the customer types <b>this name and this phone number</b>. Without a phone number it applies to sales you enter here only.</div>
   <h2>Set prices</h2>
   ${CL.prices.map((r,i)=>{const p=prod(r.pid);return `<div class="lineform"><div class="top-row"><b style="flex:1">${esc(label(p))}</b><button class="x" data-act="cl-rm" data-i="${i}" aria-label="Remove">×</button></div>
     <label class="field"><span>Price each (CAD) · normally ${cad(num(p?.price))}</span><input id="cl-p-${i}" data-clp="${i}" inputmode="decimal" value="${esc(r.price)}" placeholder="0.00"></label></div>`}).join('')||'<div class="note">No set prices yet.</div>'}
   <div class="lineform"><select class="inp" id="cl-pick" data-cl="pick" aria-label="Item">${productOptions(CL.pick)}</select><button class="btn" data-act="cl-add">+ Add a set price</button></div>
   <div class="note">With both, the set price is used and the discount comes off the sale total.</div>
-  <button class="btn primary block" data-act="cl-save">Save price level</button>
-  ${custLevel(CL.name)?'<button class="btn danger block" data-act="cl-del">Remove price level</button>':''}
+  <button class="btn primary block" data-act="cl-save">${CL.isNew?'Add customer':'Save customer'}</button>
+  ${hasLevel(rec)?'<button class="btn outline-red block" data-act="cl-del">Remove price level</button>':''}
+  ${rec&&!ns?'<button class="btn danger block" data-act="cl-delc">Delete customer</button>':''}
   <button class="btn ghost block" data-act="cl-back">${CL.back?'Back to the sale':'Cancel'}</button>`}
-function saveCL(remove){const d=remove?0:num(CL.disc);if(!remove&&(d<0||d>100||!/^\s*\d*([.,]\d*)?\s*$/.test(CL.disc)))return toast('Discount must be between 0 and 100%');
-  const ph=remove?'':String(CL.phone||'').trim();if(ph&&normPhone(ph).length<7)return toast('Check the phone number');
-  const prices={};if(!remove)for(const r of CL.prices){if(!r.pid)continue;if(!(num(r.price)>0))return toast(`Enter a price for ${label(prod(r.pid))}`);prices[r.pid]=r2(num(r.price))}
-  let c=custLevel(CL.name);const n=Object.keys(prices).length;
-  if(!d&&!n){if(c)S.customers=S.customers.filter(x=>x!==c)}
-  else{if(!c)S.customers.push(c={id:uid(),name:CL.name,createdAt:Date.now()});if(d)c.discountPct=r2(d);else delete c.discountPct;if(n)c.prices=prices;else delete c.prices;if(ph)c.phone=ph;else delete c.phone}
-  commit();toast(!d&&!n?'Price level removed':'Price level saved');clBack()}
-function clBack(){const back=CL&&CL.back&&SF;CL=null;if(back){SF.levelKey=null;if(!SF.id)sfApplyLevel();else SF.levelKey=custKey(SF.customer);openSheet(SF.id?'Open order':'New sale',renderSF)}else closeSheet()}
+/* mode: 'save' | 'level-off' (keep contact details) | 'delete' (only customers with no sales) */
+function saveCL(mode,btn){
+  const oldK=custKey(CL.orig),c=oldK?custRec(CL.orig):null,sales=oldK?custSales(CL.orig):[];
+  if(mode==='delete'){if(sales.length)return toast('Customers with sales can’t be deleted');if(c)S.customers=S.customers.filter(x=>x!==c);commit();toast('Customer deleted');CL.newName=null;return clBack()}
+  const name=String(CL.name||'').trim().replace(/\s+/g,' ');if(!name)return toast('Enter the customer’s name');
+  const off=mode==='level-off',d=off?0:num(CL.disc);if(!off&&(d<0||d>100||!/^\s*\d*([.,]\d*)?\s*$/.test(CL.disc)))return toast('Discount must be between 0 and 100%');
+  const ph=String(CL.phone||'').trim();if(ph&&normPhone(ph).length<7)return toast('Check the phone number');
+  const em=String(CL.email||'').trim();if(em&&!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(em))return toast('Check the email address');
+  const note=String(CL.note||'').trim().slice(0,1000);
+  const prices={};if(!off)for(const r of CL.prices){if(!r.pid)continue;if(!(num(r.price)>0))return toast(`Enter a price for ${label(prod(r.pid))}`);prices[r.pid]=r2(num(r.price))}
+  const newK=custKey(name);
+  if(newK!==oldK&&(custRec(name)||S.sales.some(s=>custKey(s.customer)===newK)))return toast(`There’s already a customer called ${name}`);
+  const renamed=!!oldK&&name!==String(CL.orig).trim();
+  if(renamed&&sales.length&&btn&&!armed(btn,`Tap again · also renames ${plural(sales.length,'sale')}`))return;
+  const n=Object.keys(prices).length,keep=d>0||n>0||!!(ph||em||note)||!sales.length;
+  if(!keep){if(c)S.customers=S.customers.filter(x=>x!==c)}
+  else{const r=c||{id:uid(),createdAt:Date.now()};if(!c)S.customers.push(r);r.name=name;
+    if(d>0)r.discountPct=r2(d);else delete r.discountPct;if(n)r.prices=prices;else delete r.prices;
+    if(ph)r.phone=ph;else delete r.phone;if(em)r.email=em;else delete r.email;if(note)r.note=note;else delete r.note}
+  if(renamed)sales.forEach(s=>s.customer=name);
+  commit();toast(off?'Price level removed':CL.isNew?'Customer added':renamed&&sales.length?`Saved · renamed on ${plural(sales.length,'sale')}`:'Customer saved');
+  CL.newName=name;clBack()}
+function clBack(){const back=CL&&CL.back&&SF,oldK=CL?custKey(CL.orig):'',nn=CL?CL.newName:null;CL=null;
+  if(back){if(nn&&oldK&&custKey(SF.customer)===oldK)SF.customer=nn;SF.levelKey=null;if(!SF.id)sfApplyLevel();else SF.levelKey=custKey(SF.customer);openSheet(SF.id?'Open order':'New sale',renderSF)}else closeSheet()}
 
 /* ---------- Unpaid ---------- */
 function vUnpaid(){
@@ -1462,7 +1495,7 @@ function sfAvail(pid){return freeL(stats(SF.id).get(pid),SF.loc)-sum(SF.lines.fi
 function renderSF(){
   SF.koOk=false;
   const c=sfCalc(),pp=prod(SF.pick),left=pp?sfAvail(pp.id):0,st=stats(SF.id),plan=sfLotPlan();
-  const names=[...new Set(S.sales.map(s=>String(s.customer||'').trim()).filter(Boolean))].sort();
+  const names=[...new Set(S.sales.map(s=>String(s.customer||'').trim()).concat((S.customers||[]).map(c=>String(c.name||'').trim())).filter(Boolean))].sort();
   const anyStock=sortedProducts().some(p=>freeL(st.get(p.id),SF.loc)>0);
   const elsewhere=pid=>{const s=st.get(pid);return locs().filter(l=>l.id!==SF.loc&&atL(s,l.id)>0).map(l=>`${esc(l.name)} has ${atL(s,l.id)}`).join(' · ')};
   body().innerHTML=`
@@ -2236,8 +2269,11 @@ document.addEventListener('click',e=>{
     case 'sh-pub':(async()=>{b.disabled=true;b.textContent='Publishing…';const ok=await publishShop(true);toast(ok?'Published · customers see it now':'Couldn’t publish yet — try again in a moment');if(SH)renderShop()})();break;
     case 'cl-add':{if(!CL||!CL.pick)return toast('Choose an item first');if(!CL.prices.some(r=>r.pid===CL.pick)){const p=prod(CL.pick);CL.prices.push({pid:CL.pick,price:p&&num(p.price)?String(p.price):''})}CL.pick='';renderCL();const el=$('#cl-p-'+(CL.prices.length-1));el&&el.focus();break}
     case 'cl-rm':CL.prices.splice(+b.dataset.i,1);renderCL();break;
-    case 'cl-save':saveCL(false);break;
-    case 'cl-del':{if(!armed(b,'Tap again to remove'))return;saveCL(true);break}
+    case 'cl-save':saveCL('save',b);break;
+    case 'cl-del':{if(!armed(b,'Tap again to remove'))return;saveCL('level-off');break}
+    case 'cl-delc':{if(!armed(b,'Tap again to delete'))return;saveCL('delete');break}
+    case 'cust-new':openCL('',true);break;
+    case 'sale-for':{const n=b.dataset.name;openSale();SF.customer=n;sfApplyLevel();renderSF();break}
     case 'cl-back':clBack();break;
     case 'prof-sort':try{localStorage.setItem('nova-prof-sort',b.dataset.v)}catch(_){}render();break;
     case 'invF':S.invF=b.dataset.v;document.querySelectorAll('[data-act="invF"]').forEach(c=>c.setAttribute('aria-pressed',c.dataset.v===S.invF));$('#inv-list').innerHTML=invList();break;
