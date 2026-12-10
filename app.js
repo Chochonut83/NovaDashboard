@@ -4,7 +4,7 @@
 const KIT=10;
 const APP_SCHEMA=3;
 const CAPS={red:'#c8202a',purple:'#7a3fc4',silver:'#a9b0b8',gold:'#d49a1c',teal:'#16968a',yellow:'#e6c619',blue:'#3a8fd6',green:'#2e9d3c',pink:'#d6458a',orange:'#e26a12',amber:'#c97b17'};
-const S={photos:{},products:[],purchases:[],sales:[],adjustments:[],loans:[],counts:[],moves:[],locations:[],customers:[],fx:null,tab:'purchases',salesQ:'',invQ:'',invF:'all',cntQ:'',invLoc:(()=>{try{return localStorage.getItem('nova-inv-loc')||'all'}catch(_){return 'all'}})(),cntLoc:(()=>{try{return localStorage.getItem('nova-cnt-loc')||'home'}catch(_){return 'home'}})(),rep:{g:(()=>{try{return localStorage.getItem('nova-rep-g')||'month'}catch(_){return 'month'}})(),sel:null},saveErr:false,cleared:false,schema:APP_SCHEMA};
+const S={photos:{},products:[],purchases:[],sales:[],adjustments:[],loans:[],counts:[],moves:[],locations:[],customers:[],webOrders:[],fx:null,tab:'purchases',salesQ:'',invQ:'',invF:'all',cntQ:'',invLoc:(()=>{try{return localStorage.getItem('nova-inv-loc')||'all'}catch(_){return 'all'}})(),cntLoc:(()=>{try{return localStorage.getItem('nova-cnt-loc')||'home'}catch(_){return 'home'}})(),rep:{g:(()=>{try{return localStorage.getItem('nova-rep-g')||'month'}catch(_){return 'month'}})(),sel:null},saveErr:false,cleared:false,schema:APP_SCHEMA};
 const TABS=['purchases','sales','unpaid','inventory','tristan','count','financials'];
 const PARTNER='Tristan',LABEL_RATE=1.25;
 
@@ -256,6 +256,9 @@ function stats(excludeSaleId){
     (sa.items||[]).forEach(it=>{const s=g(it.productId),q=num(it.qty);
       if(st==='open'){if(sa.id!==excludeSaleId){s.pending+=q;s.pendAt[lc]=num(s.pendAt[lc])+q}}
       else{s.sold+=q;add(s,lc,-q);if(isPaid(sa)){s.soldPaid+=q;s.revPaid+=q*num(it.unitPrice)*f}}})});
+  // v5.7: online orders waiting to be confirmed hold their stock at Home (the one being reviewed doesn't count against itself)
+  (S.webOrders||[]).forEach(w=>{if(WST(w)!=='pending'||w.id===excludeSaleId||(SF&&SF.web===w.id))return;
+    (w.items||[]).forEach(it=>{const pid=onlineLink(it.k);if(!pid)return;const s=g(pid),q=num(it.q);s.pending+=q;s.pendAt[MAIN_LOC]=num(s.pendAt[MAIN_LOC])+q})});
   S.adjustments.forEach(a=>{const s=g(a.productId),q=num(a.qty);add(s,locOf(a),q);if(q>=0)s.adjIn+=q;else{s.adjOut+=-q;s[a.reason==='personal'?'personal':a.reason==='damaged'?'damaged':'recount']+=-q}});
   (S.moves||[]).forEach(m=>(m.items||[]).forEach(it=>{const s=g(it.productId),q=num(it.qty);add(s,m.from||MAIN_LOC,-q);add(s,m.to||MAIN_LOC,q)}));
   const fin=s=>{s.avg=s.bought?s.cost/s.bought:0;s.onHand=s.bought+s.adjIn-s.adjOut-s.sold-s.lentOut+s.borrowIn;s.available=s.onHand-s.pending;return s};
@@ -338,7 +341,7 @@ function renderHeader(){
   $('#fxdate').textContent=fx?('CAD · '+fmtDate(fx.asOf)):'USD → CAD';
 }
 function renderBadges(){
-  const open=S.sales.filter(s=>ST(s)==='open').length,unpaid=S.sales.filter(s=>ST(s)==='completed'&&!isPaid(s)).length;
+  const open=S.sales.filter(s=>ST(s)==='open').length+webPending().length,unpaid=S.sales.filter(s=>ST(s)==='completed'&&!isPaid(s)).length;
   const set=(tab,n,cls)=>{const a=document.querySelector(`nav.tabs a[data-tab="${tab}"]`);let b=a.querySelector('.badge');if(!n){b&&b.remove();return}if(!b){b=document.createElement('span');a.appendChild(b)}b.className='badge '+cls;b.textContent=n>99?'99+':n};
   set('sales',open,'teal');set('unpaid',unpaid,'');
 }
@@ -456,7 +459,10 @@ function vSales(){
   <div class="head"><div><h1>Sales</h1><p>Open orders hold stock until pickup. Finished sales stay unpaid until you mark them paid.</p></div>
   <button class="btn primary" data-act="new-sale">+ New sale</button></div>
   <div class="kpis">${kpi('Paid sales',cad(F.revenue),'hl')}${kpi('Owed to you',cad(F.owed))}${kpi('Open orders',opens.length)}</div>
+  ${(web=>web.length?`<h2>Online orders · waiting for you to confirm</h2><div class="list">${web.map(cardWeb).join('')}</div>`:'')(webPending().sort((a,b)=>num(b.createdAt)-num(a.createdAt)))}
+  <div class="sale-actions"><button class="btn sm ghost" data-act="shop-open">Online orders setup</button>${SHOPCFG_LOADED&&!SHOPCFG.mailUrl?'<span class="note">Email isn’t set up yet</span>':''}</div>
   ${opens.length?`<h2>Open orders · waiting for pickup</h2><div class="list">${opens.map(cardOpen).join('')}</div>`:''}
+  ${pastWeb()}
   <h2>Customers</h2>
   <div class="toolbar"><input class="search" id="salesQ" type="search" placeholder="Search customers" value="${esc(S.salesQ)}" aria-label="Search customers">
   <div class="chips">${[['all','All'],['completed','Finished'],['cancelled','Cancelled']].map(([k,l])=>`<button class="chip" data-act="salesF" data-v="${k}" aria-pressed="${salesF()===k}">${l}${k==='cancelled'?` (${S.sales.filter(s=>ST(s)==='cancelled').length})`:''}</button>`).join('')}</div></div>
@@ -469,7 +475,7 @@ function cardOpen(s){
     <div class="sum-main"><b>${esc(s.customer)}</b><small>${esc(fmtDate(s.date))} · ${esc(itemsSummary(s))}${multiLoc()?` · from ${esc(locName(locOf(s)))}`:''}</small>
     <small>${sh.length?`<span class="pill unpaid">Waiting on stock</span> short ${esc(shortText(sh))}`:'<span class="pill paid">Ready for pickup</span>'}</small></div>
     <div class="sum-amt">${cad(s.total)}<small>${plural(units,'item')}</small></div>${chev}</button>
-    <div class="order-acts"><button class="btn sm" data-act="doc" data-kind="order" data-id="${esc(s.id)}">Order confirmation (JPEG)</button></div></div>`;
+    <div class="order-acts"><button class="btn sm" data-act="doc" data-kind="order" data-id="${esc(s.id)}">Order confirmation (JPEG)</button>${s.email?`<button class="btn sm" data-act="web-mail" data-id="${esc(s.id)}">${s.emailedAt?'Email confirmation again':'Email confirmation'}</button>`:''}</div></div>`;
 }
 function saleRow(s){
   const st=ST(s);
@@ -1227,7 +1233,7 @@ function route(){const h=location.hash.slice(1);S.tab=TABS.includes(h)?h:'purcha
 /* ---------- sheet ---------- */
 const SHEET={refresh:null};
 function openSheet(title,fn,opts={}){$('#sheet-title').textContent=title;SHEET.refresh=opts.liveRefresh?fn:null;$('#sheet').hidden=false;document.body.style.overflow='hidden';fn();$('#sheet').scrollTop=0}
-function closeSheet(){$('#sheet').hidden=true;document.body.style.overflow='';SHEET.refresh=null;PF=null;PA=null;SF=null;AF=null;NI=null;IMP=null;RS=null;PR=null;BT=null;LT=null;TH=null;LN=null;RT=null;CT=null;MV=null;LC=null;CL=null}
+function closeSheet(){$('#sheet').hidden=true;document.body.style.overflow='';SHEET.refresh=null;PF=null;PA=null;SF=null;AF=null;NI=null;IMP=null;RS=null;PR=null;BT=null;LT=null;TH=null;LN=null;RT=null;CT=null;MV=null;LC=null;CL=null;SH=null;WM=null}
 const body=()=>$('#sheet-body');
 
 function productOptions(sel,{withNew=false,sale=null}={}){
@@ -1441,14 +1447,14 @@ function savePF(gs){
 let SF=null;
 function openSale(id){
   const s=id?S.sales.find(x=>x.id===id):null;
-  SF=s?{id:s.id,customer:s.customer,date:s.date,pick:'',qty:'1',price:'',lines:(s.items||[]).map(i=>({pid:i.productId,qty:String(i.qty),price:String(i.unitPrice),lots:Array.isArray(i.lotPick)?i.lotPick.map(x=>({code:x.code,qty:String(x.qty)})):null})),discount:String(num(s.discountPct)),note:s.note||'',createdAt:s.createdAt,loc:locOf(s)}
+  SF=s?{id:s.id,customer:s.customer,date:s.date,pick:'',qty:'1',price:'',lines:(s.items||[]).map(i=>({pid:i.productId,qty:String(i.qty),price:String(i.mm&&i.list!=null?i.list:i.unitPrice),lots:Array.isArray(i.lotPick)?i.lotPick.map(x=>({code:x.code,qty:String(x.qty)})):null})),discount:String(num(s.discountPct)),note:s.note||'',createdAt:s.createdAt,loc:locOf(s),mm:!!s.mm}
      :{id:null,customer:'',date:today(),pick:'',qty:'1',price:'',lines:[],discount:'0',note:'',loc:memLoc('nova-sale-loc')};
   SF.seen=new Set();SF.lotEdit=null;SF.levelKey=custKey(SF.customer);SF.discAuto=false;
-  openSheet(s?'Open order':'New sale',renderSF);
+  openSheet(s?(s.web?'Online order':'Open order'):'New sale',renderSF);
 }
 function sfLevelNote(){const c=custLevel(SF.customer);if(c)return `<span class="pill paid">Price level</span> ${esc(levelTxt(c))}${SF.id?' · applies to items you add':''} <button class="linkbtn" data-act="cl-open" data-name="${esc(c.name)}">Edit</button>`;
   return custKey(SF.customer)?`<button class="linkbtn" data-act="cl-open" data-name="${esc(SF.customer.trim())}">+ Set a price level for ${esc(SF.customer.trim())}</button>`:''}
-function sfCalc(){const sub=sum(SF.lines,l=>num(l.qty)*num(l.price));const d=Math.min(100,Math.max(0,num(SF.discount)));const disc=sub*d/100;return{sub,d,disc,total:sub-disc,count:sum(SF.lines,l=>l.qty)}}
+function sfCalc(){const sub=sum(SF.lines,l=>num(l.qty)*sfUnit(l));const d=Math.min(100,Math.max(0,num(SF.discount)));const disc=sub*d/100;const reg=SF.mm?sum(SF.lines,l=>num(l.qty)*num(l.price)):sub;return{sub,d,disc,total:sub-disc,count:sum(SF.lines,l=>l.qty),reg,mm:reg-sub}}
 function sfAvail(pid){return freeL(stats(SF.id).get(pid),SF.loc)-sum(SF.lines.filter(l=>l.pid===pid),l=>l.qty)}
 function renderSF(){
   SF.koOk=false;
@@ -1457,7 +1463,7 @@ function renderSF(){
   const anyStock=sortedProducts().some(p=>freeL(st.get(p.id),SF.loc)>0);
   const elsewhere=pid=>{const s=st.get(pid);return locs().filter(l=>l.id!==SF.loc&&atL(s,l.id)>0).map(l=>`${esc(l.name)} has ${atL(s,l.id)}`).join(' · ')};
   body().innerHTML=`
-  ${SF.id?`<div class="note"><span class="pill open">Open order</span> These items are set aside as pending. Finish the sale at pickup, or cancel to put them back in stock.</div>`:''}
+  ${SF.web?sfWebNote():''}${SF.id?`<div class="note"><span class="pill open">Open order</span> These items are set aside as pending. Finish the sale at pickup, or cancel to put them back in stock.${(s=>s&&s.email?`<br>Online order · ${esc(s.phone||'')} · ${esc(s.email)}`:'')(S.sales.find(x=>x.id===SF.id))}</div>`:''}
   <div class="grid2"><label class="field"><span>Customer</span><input id="sf-cust" data-sf="customer" list="custlist" value="${esc(SF.customer)}" placeholder="Customer name" autocomplete="off"></label>
   <label class="field"><span>Date</span><input type="date" id="sf-date" data-sf="date" value="${esc(SF.date)}"></label></div>
   <datalist id="custlist">${names.map(n=>`<option value="${esc(n)}">`).join('')}</datalist>
@@ -1473,18 +1479,21 @@ function renderSF(){
   </div>
   ${!anyStock&&!SF.lines.length?`<div class="note">Nothing is in stock right now. You can still start an open order — it can be finished once the stock comes in.</div>`:''}
   <h2>This sale</h2>
-  <div class="panel">${SF.lines.length?SF.lines.map((l,i)=>`<div class="cart-item"><div class="cart-head"><div class="cart-name">${photoOf(prod(l.pid))?`<img class="thumb sm" src="${photoOf(prod(l.pid))}" alt="">`:''}<div><b>${esc(label(prod(l.pid)))}</b><small>${cad(num(l.qty)*num(l.price))}</small></div></div>
+  <div class="panel">${SF.lines.length?SF.lines.map((l,i)=>`<div class="cart-item"><div class="cart-head"><div class="cart-name">${photoOf(prod(l.pid))?`<img class="thumb sm" src="${photoOf(prod(l.pid))}" alt="">`:''}<div><b>${esc(label(prod(l.pid)))}</b><small>${cad(num(l.qty)*sfUnit(l))}</small></div></div>
     <button class="x" data-act="sf-rm" data-i="${i}" aria-label="Remove">×</button></div>
     <div class="grid2 cart-ctrls"><div class="field"><span>Qty</span>${stepper(`<input class="inp" id="sf-lq-${i}" data-sfl="qty" data-i="${i}" inputmode="numeric" value="${esc(l.qty)}" aria-label="Quantity">`)}</div>
     <label class="field"><span>Price each</span><input class="inp" id="sf-lp-${i}" data-sfl="price" data-i="${i}" inputmode="decimal" value="${esc(l.price)}" aria-label="Price each"></label></div><div class="lotrow" id="sf-lot-${i}">${sfLotRow(i,plan[i])}</div></div>`).join(''):`<div class="note">No items yet. Pick from the list above — add as many as you like.</div>`}</div>
   <label class="field"><span>Discount % (type any amount)</span><input id="sf-disc" data-sf="discount" inputmode="decimal" value="${esc(SF.discount)}"></label>
   <div class="chips">${[[0,'No discount'],[20,'20% · 10-vial deal']].map(([v,l])=>`<button class="chip" data-act="sf-disc" data-v="${v}" aria-pressed="${num(SF.discount)===v}">${l}</button>`).join('')}</div>
+  ${SF.web||SF.mm?sfMmChip():''}
   <label class="field"><span>Note (optional)</span><input id="sf-note" data-sf="note" value="${esc(SF.note)}"></label>
   <div class="totals" id="sf-totals">${sfTotals(c)}</div>
   ${(sh=>sh.length?`<div class="warnbox"><b>Can’t finish yet</b><div>Short ${esc(shortText(sh))}${multiLoc()?` at ${esc(locName(SF.loc))}`:''}. ${multiLoc()?'Move stock there or take it from another location, or save it as an open order.':'Save it as an open order, then finish it once you log a purchase or adjust stock.'}</div></div>`:'')(shortages(SF.lines,SF.id,SF.loc))}
-  <div class="note">When you tap Finish sale, you’ll be asked whether it’s been paid.</div>
+  ${SF.web?`<button class="btn primary block" data-act="sf-open">Confirm order${(webOf(SF.web)||{}).email?' &amp; email the customer':''}</button>
+  <button class="btn ghost block" data-act="close">Not now · keep it pending</button>
+  <button class="btn outline-red block" data-act="web-decline" data-id="${esc(SF.web)}">Decline order</button>`:`<div class="note">When you tap Finish sale, you’ll be asked whether it’s been paid.</div>
   <div class="grid2"><button class="btn block" data-act="sf-open">${SF.id?'Save changes':'Save as open order'}</button>
-  <button class="btn primary block" data-act="sf-finish">Finish sale</button></div>
+  <button class="btn primary block" data-act="sf-finish">Finish sale</button></div>`}
   ${SF.id?`<button class="btn block" data-act="doc" data-kind="order" data-id="${esc(SF.id)}">Order confirmation (JPEG)</button><div class="note">The confirmation uses the order as last saved. Save changes first if you’ve edited it.</div>
   <button class="btn outline-red block" data-act="sf-cancel">Cancel order · put items back in stock</button>`:''}`;
   sfNotes(plan);
@@ -1534,7 +1543,7 @@ function sfLotErrors(plan){const errs=[],tot={};
     pl.alloc.forEach(a=>{const k=l.pid+'|'+a.code;tot[k]=(tot[k]||0)+a.qty})});
   Object.entries(tot).forEach(([k,n])=>{const cut=k.indexOf('|'),pid=k.slice(0,cut),code=k.slice(cut+1);const have=lotHave(plan.find(p=>p&&p.book.pid===pid).book,code);if(n>have)errs.push(`${label(prod(pid))}: only ${have} left in ${code?'batch '+code:'stock with no batch #'}, ${n} chosen.`)});
   return errs}
-function sfTotals(c){return `<div class="line"><span>Subtotal · ${plural(c.count,'item')}</span><b class="money">${cad(c.sub)}</b></div>
+function sfTotals(c){return `${c.mm>0.004?`<div class="line"><span>Regular price</span><b class="money">${cad(c.reg)}</b></div><div class="line"><span>Mix &amp; match · ${MM_PCT}% off ${plural(sfPepCount(),'peptide')}</span><b class="money">−${cad(c.mm)}</b></div>`:''}<div class="line"><span>Subtotal · ${plural(c.count,'item')}</span><b class="money">${cad(c.sub)}</b></div>
  ${c.d?`<div class="line"><span>Discount ${pct(c.d)}</span><b class="money">−${cad(c.disc)}</b></div>`:''}
  <div class="line grand"><span>Total (CAD)</span><span class="money">${cad(c.total)}</span></div>`}
 function saveSF(mode,paidAns){
@@ -1552,12 +1561,18 @@ function saveSF(mode,paidAns){
   const lotsOf=l=>{const pl=plan[SF.lines.indexOf(l)];if(!pl)return{};if(finish){const k=keepLots(pl.alloc);return k.length?{lots:k}:{}}
     return pl.manual?{lotPick:pl.alloc.map(a=>({code:a.code,qty:a.qty}))}:{}};
   const prev=SF.id?S.sales.find(x=>x.id===SF.id):null;
-  const doc={id:SF.id||uid(),customer:SF.customer.trim(),date:SF.date||today(),note:SF.note.trim(),
-    items:lines.map(l=>({productId:l.pid,name:label(prod(l.pid)),qty:num(l.qty),unitPrice:r2(num(l.price)),...lotsOf(l)})),
+  const web=SF.web&&!prev?webOf(SF.web):null;
+  if(SF.web&&!web)return toast('That online order isn’t here any more');
+  if(web&&S.sales.some(x=>x.id===web.id))return toast('This order is already in your open orders');
+  const doc={id:SF.id||(web?web.id:uid()),customer:SF.customer.trim(),date:SF.date||today(),note:SF.note.trim(),
+    items:lines.map(l=>({productId:l.pid,name:label(prod(l.pid)),qty:num(l.qty),unitPrice:r2(sfUnit(l)),...(SF.mm&&isPep(l.pid)?{list:r2(num(l.price)),mm:true}:{}),...lotsOf(l)})),
     subtotal:r2(c.sub),discountPct:c.d,discount:r2(c.disc),total:r2(c.sub-c.disc),
     loc:okLoc(SF.loc)?SF.loc:MAIN_LOC,status:finish?'completed':'open',paid:finish&&paidAns===true,paidDate:finish&&paidAns===true?today():null,completedDate:finish?today():null,createdAt:prev?.createdAt||Date.now()};
+  if(doc.items.some(i=>i.mm))doc.mm=true;else if(prev)delete prev.mm;
+  if(web){doc.web=web.id;doc.phone=String(web.phone||'');doc.email=String(web.email||'');web.status='confirmed';web.saleId=doc.id;web.confirmedAt=Date.now()}
   if(prev)Object.assign(prev,doc);else S.sales.push(doc);
-  keepLoc('nova-sale-loc',doc.loc);
+  if(!web)keepLoc('nova-sale-loc',doc.loc);
+  if(web){commit();SF=null;if(doc.email)mailSheet(doc.id);else afterSave(doc,false);return}
   commit();afterSave(doc,finish);
 }
 
@@ -1711,6 +1726,8 @@ function openFx(){
   <label class="field"><span>Or set it yourself · 1 USD = ? CAD</span><input id="fx-rate" inputmode="decimal" value="${esc(f.rate)}"></label>
   <label class="field"><span>As of</span><input id="fx-date" type="date" value="${esc(f.asOf)}"></label>
   <button class="btn primary block" data-act="fx-save">Save rate</button>
+  <h2>Online orders</h2>
+  <div class="backup"><div class="note">The calculator app’s Order tab: stock shown to customers, price levels, and order emails.</div><button class="btn" data-act="shop-open">Online orders setup</button></div>
   <h2>Excel</h2>
   <div class="backup">
   <div class="note">One workbook with sheets for purchases, sales, customers, inventory, stock adjustments, products and a financial summary. You can edit it and import it back.</div>
@@ -1737,7 +1754,7 @@ function openClear(){
     <li>${plural(S.purchases.length,'purchase order')}</li>
     <li>${plural(S.sales.length,'sale')}, including open orders and customer history</li>
     <li>${plural(S.adjustments.length,'stock adjustment')}, including personal use</li>
-    <li>${plural((S.loans||[]).length,'lending record')} with ${PARTNER} and ${plural((S.counts||[]).length,'inventory count')}</li><li>${plural((S.moves||[]).length,'stock move')} between locations</li></ul>
+    <li>${plural((S.loans||[]).length,'lending record')} with ${PARTNER} and ${plural((S.counts||[]).length,'inventory count')}</li><li>${plural((S.moves||[]).length,'stock move')} between locations</li>${(S.webOrders||[]).length?`<li>${plural(S.webOrders.length,'online order')}</li>`:''}</ul>
     <div>You’ll be back to <b>CA$0 revenue, CA$0 expenses and 0 inventory</b>. This can’t be undone.</div></div>
   <div class="okbox"><b>These stay:</b><ul><li>All ${S.products.length} products, with names, strengths and sale prices</li><li>All vial photos, including ones you added</li><li>Your exchange-rate setting</li><li>Your locations (${esc(locs().map(l=>l.name).join(', '))})</li></ul></div>
   <h2>Save a copy first</h2>
@@ -1749,7 +1766,7 @@ function openClear(){
 }
 function doClear(){
   if(!COLS.every(c=>LOADED.has(c)))return toast('Still loading — try again in a moment');
-  S.purchases=[];S.sales=[];S.adjustments=[];S.loans=[];S.counts=[];S.moves=[];S.cleared=true;commit();closeSheet();toast('Purchases & sales cleared');
+  S.purchases=[];S.sales=[];S.adjustments=[];S.loans=[];S.counts=[];S.moves=[];S.webOrders=[];S.cleared=true;commit();closeSheet();toast('Purchases & sales cleared');
 }
 
 /* ---------- receipts & order confirmations (JPEG, made on the phone, read-only) ---------- */
@@ -1764,7 +1781,7 @@ async function makeDoc(s,kind){
   try{await Promise.all(['800 48px Montserrat','700 24px Montserrat','600 24px Montserrat','400 26px "Plus Jakarta Sans"','600 26px "Plus Jakarta Sans"','700 30px "Plus Jakarta Sans"'].map(f=>document.fonts.load(f)))}catch(e){}
   const items=s.items||[],W=1080,P=64,ROW=128;
   const short=order?Object.fromEntries(shortages(saleLines(s),s.id).map(x=>[x.pid,x.short])):{};
-  const H=360+120+56+items.length*ROW+420+(s.note?120:0)+60;
+  const H=360+120+56+items.length*ROW+420+(s.note?120:0)+(s.mm?100:0)+60;
   const c=document.createElement('canvas');c.width=W;c.height=H;const g=c.getContext('2d');
   const NAVY='#1b2a6b',TEAL='#0f9fb0',INK='#12204a',MUTED='#5d6b86',LINE='#d9e4ec',SOFT='#eef5f9',GOOD='#1a8a5a',BAD='#c23a3a',WARN='#b06d00';
   const MF='Montserrat, Arial, sans-serif',BF='"Plus Jakarta Sans", Arial, sans-serif',font=(w,px,f=BF)=>g.font=`${w} ${px}px ${f}`;
@@ -1812,8 +1829,9 @@ async function makeDoc(s,kind){
   const lx2=540,line=(l,v,opt={})=>{font(opt.vw||600,opt.px||26);const vw=g.measureText(v).width,room=W-P-20-vw-18-lx2;
     let px=opt.px||26;font(opt.w||500,px);while(g.measureText(l).width>room&&px>17){px--;font(opt.w||500,px)}
     g.fillStyle=opt.c||MUTED;g.fillText(l,lx2,y);g.textAlign='right';font(opt.vw||600,opt.px||26);g.fillStyle=opt.vc||INK;g.fillText(v,W-P-20,y);g.textAlign='left';y+=opt.gap||46};
+  if(s.mm){const reg=sum(items,i=>num(i.qty)*num(i.mm&&i.list!=null?i.list:i.unitPrice)),mm=r2(reg-num(s.subtotal));if(mm>0.004){line('Regular price',cad(reg));line(`Mix & match · ${MM_PCT}% off peptides`,'−'+cad(mm),{vc:GOOD})}}
   line('Subtotal',cad(s.subtotal));
-  if(num(s.discountPct))line(num(s.discountPct)===20?'Discount 20% · 10-vial deal':`Discount ${pct(num(s.discountPct))}`,'−'+cad(s.discount),{vc:GOOD});
+  if(num(s.discountPct))line(s.web?`Your discount ${pct(num(s.discountPct))}`:num(s.discountPct)===20?'Discount 20% · 10-vial deal':`Discount ${pct(num(s.discountPct))}`,'−'+cad(s.discount),{vc:GOOD});
   y+=6;g.fillStyle=INK;g.fillRect(lx2,y-26,W-P-20-lx2,3);y+=22;
   line('Total (CAD)',cad(s.total),{w:800,vw:800,px:34,c:INK,gap:52});
   if(!order&&!isPaid(s))line('Balance due',cad(s.total),{c:BAD,vc:BAD,vw:800});
@@ -1927,7 +1945,8 @@ function afterSave(doc,finish){
   const s=S.sales.find(x=>x.id===doc.id)||doc;
   openSheet(finish?'Sale finished':'Order saved',()=>{body().innerHTML=`<div class="okbox"><b>${esc(s.customer)} · ${cad(s.total)}</b><div>${finish?(isPaid(s)?'Finished and marked <b>paid</b>.':'Finished and added to <b>Unpaid</b>. Tap Mark as paid there once they pay.'):'The items are set aside as pending until pickup.'}</div>
     ${!finish&&shortages(saleLines(s),s.id).length?`<div class="warn">Waiting on stock: short ${esc(shortText(shortages(saleLines(s),s.id)))}</div>`:''}</div>
-    <button class="btn primary block" data-act="doc" data-kind="${finish?'receipt':'order'}" data-id="${esc(s.id)}">${finish?'Download receipt (JPEG)':'Order confirmation (JPEG)'}</button>
+    ${!finish&&s.email?`<button class="btn primary block" data-act="web-mail" data-id="${esc(s.id)}">Email the updated confirmation to ${esc(s.email)}</button>`:''}
+    <button class="btn ${!finish&&s.email?'':'primary'} block" data-act="doc" data-kind="${finish?'receipt':'order'}" data-id="${esc(s.id)}">${finish?'Download receipt (JPEG)':'Order confirmation (JPEG)'}</button>
     <button class="btn ghost block" data-act="close">Done</button>`});
 }
 
@@ -1958,6 +1977,8 @@ async function applyRestore(btn){
   if(!Array.isArray(j.locations))j.locations=clone(S.locations||[]);
   // v5.6: a backup from before v5.6 has no customer price levels: keep the ones set up here.
   if(!Array.isArray(j.customers))j.customers=clone(S.customers||[]);
+  // v5.7: a backup from before v5.7 has no online orders: keep the ones here.
+  if(!Array.isArray(j.webOrders))j.webOrders=clone(S.webOrders||[]);
   COLS.forEach(c=>S[c]=clone((j[c]||[]).filter(keep)).map(r=>(r.id=String(r.id),r)));
   S.photos={};Object.entries(j.photos||{}).forEach(([k,v])=>{if(okId(k)&&typeof v==='string')S.photos[k]=v});
   if(j.fx&&num(j.fx.rate)>0)S.fx=clone(j.fx);
@@ -2199,6 +2220,17 @@ document.addEventListener('click',e=>{
     case 'lc-add':addLC();break;
     case 'lc-del':{if(!armed(b,'Tap again to remove'))return;delLC(b.dataset.id);break}
     case 'cl-open':openCL(b.dataset.name);break;
+    case 'shop-open':openShop();break;
+    case 'web-review':openWebReview(b.dataset.id);break;
+    case 'web-decline':{const w=webOf(b.dataset.id);if(!w)return;if(!armed(b,'Tap again to decline'))return;w.status='declined';w.declinedAt=Date.now();commit();closeSheet();toast(`Declined · let ${w.name} know yourself (${w.phone||w.email})`);break}
+    case 'web-undecline':{const w=webOf(b.dataset.id);if(!w)return;w.status='pending';delete w.declinedAt;commit();toast('Back in pending orders');break}
+    case 'web-mail':mailSheet(b.dataset.id,'Email confirmation');break;
+    case 'sf-mm':SF.mm=!SF.mm;renderSF();break;
+    case 'sh-copy':{const t=$('#'+b.dataset.t);if(!t)return;(async()=>{try{await navigator.clipboard.writeText(t.value)}catch(_){t.select();document.execCommand('copy')}b.textContent='Copied ✓'})();break}
+    case 'sh-script':(async()=>{if(!SHOPCFG.mailKey){const k=[...crypto.getRandomValues(new Uint8Array(24))].map(x=>x.toString(16).padStart(2,'0')).join('');if(!await saveShopCfg({mailKey:k}))return}SH.show='script';renderShop()})();break;
+    case 'sh-url':(async()=>{const u=String(SH.url||'').trim();if(u&&!/^https:\/\/script\.google(usercontent)?\.com\/.+/.test(u))return toast('That doesn’t look like an Apps Script web app URL');if(!SHOPCFG.mailKey&&u)return toast('Get the email script first');if(await saveShopCfg({mailUrl:u})){SH.test='';toast(u?'Saved':'Email turned off');renderShop()}})();break;
+    case 'sh-test':(async()=>{b.disabled=true;b.textContent='Sending…';try{const r=await fetch(SHOPCFG.mailUrl,{method:'POST',body:JSON.stringify({t:'test',key:SHOPCFG.mailKey})});const j=await r.json();SH.test=j.ok?`✓ Test email sent to ${j.to||'you'}. Check your inbox.`:`The script answered: ${j.error||'error'}`}catch(e){SH.test='Couldn’t reach the script. Check the URL, and that it’s deployed as a Web app with access for Anyone.'}if(SH)renderShop()})();break;
+    case 'sh-pub':(async()=>{b.disabled=true;b.textContent='Publishing…';const ok=await publishShop(true);toast(ok?'Published · customers see it now':'Couldn’t publish yet — try again in a moment');if(SH)renderShop()})();break;
     case 'cl-add':{if(!CL||!CL.pick)return toast('Choose an item first');if(!CL.prices.some(r=>r.pid===CL.pick)){const p=prod(CL.pick);CL.prices.push({pid:CL.pick,price:p&&num(p.price)?String(p.price):''})}CL.pick='';renderCL();const el=$('#cl-p-'+(CL.prices.length-1));el&&el.focus();break}
     case 'cl-rm':CL.prices.splice(+b.dataset.i,1);renderCL();break;
     case 'cl-save':saveCL(false);break;
@@ -2316,6 +2348,7 @@ document.addEventListener('input',e=>{
   if(t.id==='invQ'){S.invQ=t.value;$('#inv-list').innerHTML=invList();return}
   if(t.id==='cntQ'){S.cntQ=t.value;const q=t.value.trim().toLowerCase();$('#cnt-list').innerHTML=cntList(sortedProducts().filter(p=>!q||label(p).toLowerCase().includes(q)));return}
   if(CL&&d.cl){CL[d.cl]=t.value;return}
+  if(SH&&d.sh){SH[d.sh]=t.value;return}
   if(CL&&d.clp!=null){const r=CL.prices[+d.clp];if(r)r.price=t.value;return}
   if(d.ro==='weeks'){const v=Math.round(num(t.value));if(v>0){try{localStorage.setItem('nova-ro-weeks',String(Math.min(52,v)))}catch(_){}const el=$('#ro-res');if(el)el.innerHTML=reorderRows(reorderList(stats()))}return}
   if(BT&&d.btx!=null){BT.exp[d.btx]=t.value;return}
@@ -2343,7 +2376,7 @@ document.addEventListener('input',e=>{
   if(SF&&d.sf==='discount')SF.discAuto=false;
   if(SF&&d.sf&&d.sf!=='pick'){SF[d.sf]=t.value;if(d.sf==='discount'){$('#sf-totals').innerHTML=sfTotals(sfCalc());document.querySelectorAll('[data-act="sf-disc"]').forEach(c=>c.setAttribute('aria-pressed',num(c.dataset.v)===num(t.value)))}return}
   if(SF&&d.sflot!=null){const l=SF.lines[+d.sflot];if(!l)return;if(!Array.isArray(l.lots))l.lots=[];SF.lotEdit=+d.sflot;const c=normLot(d.code);let e=l.lots.find(x=>normLot(x.code)===c);if(!e)l.lots.push(e={code:c,qty:''});e.qty=t.value;sfLotRefresh();return}
-  if(SF&&d.sfl){const sl=SF.lines[+d.i];sl[d.sfl]=t.value;if(d.sfl==='price')sl.lvl=false;if(d.sfl==='qty'){if(Array.isArray(sl.lots)&&sl.lots.filter(x=>num(x.qty)>0).length===1&&SF.lotEdit!==+d.i)sl.lots=[{code:sl.lots.find(x=>num(x.qty)>0).code,qty:t.value}];sfLotRefresh()}$('#sf-totals').innerHTML=sfTotals(sfCalc());const sm=t.closest('.cart-item')?.querySelector('.cart-name small');const l=SF.lines[+d.i];if(sm)sm.textContent=cad(num(l.qty)*num(l.price));return}
+  if(SF&&d.sfl){const sl=SF.lines[+d.i];sl[d.sfl]=t.value;if(d.sfl==='price')sl.lvl=false;if(d.sfl==='qty'){if(Array.isArray(sl.lots)&&sl.lots.filter(x=>num(x.qty)>0).length===1&&SF.lotEdit!==+d.i)sl.lots=[{code:sl.lots.find(x=>num(x.qty)>0).code,qty:t.value}];sfLotRefresh()}$('#sf-totals').innerHTML=sfTotals(sfCalc());const sm=t.closest('.cart-item')?.querySelector('.cart-name small');const l=SF.lines[+d.i];if(sm)sm.textContent=cad(num(l.qty)*sfUnit(l));return}
   if(AF&&d.af&&d.af!=='pid'&&d.af!=='reason'){AF[d.af]=t.value;if(d.af==='qty'){const btn=document.querySelector('[data-act="af-save"]');const p=prod(AF.pid);if(btn)btn.textContent=`${AF.dir==='out'?'Pull':'Add'} ${num(AF.qty)||''} ${unitWord(p)}${num(AF.qty)==1?'':'s'}`}return}
   if(AF&&d.pe){AF.edit[d.pe]=t.value;return}
   if(AF&&d.tg){AF.tag[d.tg]=t.value;return}
@@ -2357,6 +2390,7 @@ document.addEventListener('change',async e=>{
   if(LN&&d.lnl==='pid'){LN.lines[+d.i].pid=t.value;LN.lines[+d.i].lot='';renderLN();return}
   if(LN&&d.lnl==='lot'){LN.lines[+d.i].lot=t.value;renderLN();return}
   if(MV&&d.mv==='pick'){MV.pick=t.value;MV.qty='1';renderMV();return}
+  if(SH&&d.shlink){const links={...(SHOPCFG.links||{})};if(t.value)links[d.shlink]=t.value;else delete links[d.shlink];if(await saveShopCfg({links}))renderShop();return}
   if(SF&&d.sf==='pick'){SF.pick=t.value;const pr=t.value?priceFor(SF.customer,t.value):0;SF.price=pr?String(pr):'';renderSF();return}
   if(AF&&d.af==='pid'){AF.pid=t.value;AF.edit=null;AF.lot='';renderAF();return}
   if(AF&&d.af==='reason'){AF.reason=t.value;return}
@@ -2372,15 +2406,221 @@ document.addEventListener('change',async e=>{
 document.addEventListener('keydown',e=>{if(e.key!=='Escape')return;if($('#lotpop')){nextLotPop();return}if(!$('#sheet').hidden)closeSheet()});
 window.addEventListener('hashchange',route);
 
+/* ---------- v5.7: online orders from the calculator app ----------
+   The calculator (novapeptidecalculator.netlify.app) has an Order tab built from its price list. It reads two public things:
+   shop/stock (each price-list item In stock / Low / Out, no counts, plus the email script's address) and
+   shopLevels/{code} (one customer's price level, found only by typing their exact name). Customers can add an order to
+   webOrders but can't read anything there. Everything is published only after Conan saves something (never on load). */
+/* Copy of the calculator's price list (PRICES in nova-calculator.html). Keep in step with it when items are added.
+   id = the dashboard item it normally is; Online orders setup can link it to another item. */
+const plKey=(n,s)=>String((n||'')+(s||'')).toLowerCase().replace(/[^a-z0-9]/g,'');
+const ONLINE=[
+  ['5-Amino-1MQ','50MG',0,''],['Cartalax','20MG',0,'cartalax-20'],['CJC-1295+Ipamorelin','5/5MG',0,'cjc-ipamorelin-10'],['DSIP','10MG',0,'dsip-10'],
+  ['Epithalon','10MG',0,'epithalon-10'],['Glutathione','1500MG',0,'glutathione-1500'],['KLOW','50/10/10/10 MG',0,'klow-80'],['Melanotan II','10MG',0,'melanotan-ii-10'],
+  ['Mots-C','10MG',0,'mots-c-10'],['NAD+','500MG',0,'nad-500'],['PT-141','10MG',0,'pt-141-10'],['Retatrutide','10MG',0,'retatrutide-10'],
+  ['Retatrutide','20MG',0,'retatrutide-20'],['Retatrutide','40MG',0,'retatrutide-40'],['Selank','10MG',0,'selank-10'],['Semax','10MG',0,'semax-10'],
+  ['SS-31','50MG',0,'ss-31-50'],['Tesamorelin','10MG',0,'tesamorelin-10'],['Tirzepatide','10MG',0,'tirzepatide-10'],
+  ['0.5ML 31GA Syringes','100',1,''],['Acetic Acid','10ML',1,'acetic-acid-10'],['Alcohol Prep Pads','200',1,''],['BAC Water','30ML',1,'bac-water-30'],['Sterile Water','10ML',1,'']
+].map(([n,s,anc,id])=>({k:plKey(n,s),n,s,anc:!!anc,id}));
+const MM_MIN=10,MM_PCT=20;
+let SHOPCFG={links:{},mailUrl:'',mailKey:''},SHOPCFG_LOADED=false;
+const PUB={stock:undefined,levels:null,at:0};
+const nkey=x=>String(x||'').toLowerCase().replace(/[^a-z0-9]/g,'').replace(/(mg|ml)$/,'');
+/* Which dashboard item a price-list item is: Conan's own link, else its usual id, else the one item with the same name + strength. */
+function onlineLink(k){
+  const m=(SHOPCFG.links||{})[k];if(m)return m==='-'?null:(prod(m)?m:null);
+  const e=ONLINE.find(x=>x.k===k);if(e&&e.id&&prod(e.id))return e.id;
+  const want=nkey(e?e.n+e.s:k),hits=S.products.filter(p=>nkey(p.name+(p.strength||''))===want);
+  return hits.length===1?hits[0].id:null}
+const onlineName=k=>{const e=ONLINE.find(x=>x.k===k);return e?`${e.n} ${e.s}`:k};
+const WST=w=>w.status||'pending';
+const webPending=()=>(S.webOrders||[]).filter(w=>WST(w)==='pending');
+const webOf=id=>(S.webOrders||[]).find(w=>w.id===id);
+const normName=n=>String(n||'').trim().toLowerCase().replace(/\s+/g,' ');
+async function sha256hex(t){const b=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(t));return [...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,'0')).join('')}
+const levelCode=n=>sha256hex('nova-level|'+normName(n));
+/* In stock / Low (3 or fewer available) / Out, from what's available (on hand − open orders − pending online orders) */
+function shopStock(){const st=stats(),out={};ONLINE.forEach(e=>{const pid=onlineLink(e.k);if(!pid)return;const a=st.get(pid).available;out[e.k]=a<=0?'out':a<=3?'low':'in'});return out}
+/* Publish the public summary: only what changed, and only after Conan saved something (commit) or tapped Publish. */
+let PUBLISHING=null;
+async function publishShop(force){
+  if(PUBLISHING){await PUBLISHING.catch(()=>{});}
+  if(!DB||!ready()||!LOADED.has('customers')||!LOADED.has('webOrders')||!SHOPCFG_LOADED||PUB.stock===undefined||!PUB.levels)return false;
+  PUBLISHING=(async()=>{
+    const jobs=[];const body={v:1,st:shopStock(),mail:SHOPCFG.mailUrl||''};
+    if(force||canon(body)!==PUB.stock){const b={...body,at:Date.now()};jobs.push(()=>DB.doc('shop/stock').set(b));PUB.stock=canon(body);PUB.at=b.at}
+    const want=new Map();
+    for(const c of S.customers||[]){const d=num(c.discountPct),p={};
+      ONLINE.forEach(e=>{const pid=onlineLink(e.k),v=pid&&c.prices?c.prices[pid]:undefined;if(v!=null&&v!==''&&num(v)>0)p[e.k]=r2(num(v))});
+      if(!(d>0)&&!Object.keys(p).length)continue;const h=await levelCode(c.name);if(!want.has(h))want.set(h,{d:r2(Math.min(100,Math.max(0,d))),p})}
+    for(const [h,b] of want)if(PUB.levels.get(h)!==canon(b)){jobs.push(()=>DB.doc('shopLevels/'+h).set(b));PUB.levels.set(h,canon(b))}
+    for(const h of [...PUB.levels.keys()])if(!want.has(h)){jobs.push(()=>DB.doc('shopLevels/'+h).delete());PUB.levels.delete(h)}
+    if(jobs.length)await pool(jobs);return true})();
+  try{return await PUBLISHING}catch(e){console.warn('publish',e);return false}finally{PUBLISHING=null}
+}
+async function saveShopCfg(patch){SHOPCFG={...SHOPCFG,...patch};
+  try{await DB.doc('settings/shop').set(clone(SHOPCFG))}catch(e){toast('Couldn’t save — check your connection');return false}
+  publishShop();return true}
+/* What the order was priced at when the customer sent it */
+const dealTxt=w=>w.deal==='mm'?`Mix &amp; match · ${MM_PCT}% off peptides`:w.deal==='level'?`Customer pricing${num(w.discountPct)?` · ${pct(num(w.discountPct))} off`:''}`:'Regular prices';
+const webWhen=w=>{const d=new Date(num(w.createdAt)||Date.now());return fmtDate(ymd(d))+' · '+d.toLocaleTimeString('en-CA',{hour:'numeric',minute:'2-digit'})};
+function cardWeb(w){
+  const st=stats(w.id),L=(w.items||[]).map(it=>({...it,pid:onlineLink(it.k)}));
+  const miss=L.filter(l=>!l.pid),short=L.filter(l=>l.pid&&st.get(l.pid).available<num(l.q));
+  const lv=custLevel(w.name);
+  return `<div class="card"><div class="sale"><div class="sale-h"><span><b>${esc(w.name)}</b> <span class="pill open">Pending</span></span><span class="money">${cad(w.total)}</span></div>
+    <div class="note">Order #${esc(docNo(w.id))} · ${esc(webWhen(w))}<br><a href="tel:${esc(String(w.phone||'').replace(/[^\d+]/g,''))}">${esc(w.phone)}</a> · <a href="mailto:${esc(w.email)}">${esc(w.email)}</a></div>
+    <div class="sale-items">${L.map(l=>`${num(l.q)} × ${esc(l.n)} ${esc(l.s)} @ ${cad(l.u)}${l.pid?'':' <span class="pill out">Not linked</span>'}`).join('<br>')}</div>
+    <div class="sub"><span>${dealTxt(w)}${num(w.discount)?` · saved ${cad(w.discount)}`:''}${lv&&w.deal!=='level'?` · <span class="pill paid">Price level</span> ${esc(levelTxt(lv))}`:''}</span></div>
+    ${miss.length?`<div class="warn">${esc(miss.map(l=>l.n+' '+l.s).join(', '))} ${miss.length>1?'aren’t':'isn’t'} linked to one of your items. Link ${miss.length>1?'them':'it'} in Online orders setup, or add the right item when you review.</div>`:''}
+    ${short.length?`<div class="warn">Not enough available: ${esc(short.map(l=>`${label(prod(l.pid))} (${Math.max(0,st.get(l.pid).available)} available, ${num(l.q)} ordered)`).join(', '))}</div>`:(miss.length?'':'<div class="note">Everything is available ✓</div>')}
+    <div class="sale-actions"><button class="btn primary sm" data-act="web-review" data-id="${esc(w.id)}">Review &amp; confirm</button><span style="flex:1"></span><button class="btn danger sm" data-act="web-decline" data-id="${esc(w.id)}">Decline</button></div></div></div>`}
+function pastWeb(){const done=(S.webOrders||[]).filter(w=>WST(w)!=='pending').sort((a,b)=>num(b.createdAt)-num(a.createdAt)).slice(0,30);if(!done.length)return'';
+  return `<details class="card"><summary><div class="sum-main"><b>Past online orders</b><small>${plural(done.length,'order')} · confirmed ones are in your open orders and customers</small></div>${chev}</summary>
+    <div class="detail">${done.map(w=>`<div class="line"><div>${esc(w.name)} · ${esc(webWhen(w))}<small>${WST(w)==='confirmed'?`Confirmed${w.confirmedAt?' '+esc(fmtDate(ymd(new Date(w.confirmedAt)))):''}`:`Declined${w.declinedAt?' '+esc(fmtDate(ymd(new Date(w.declinedAt)))):''}`} · Order #${esc(docNo(w.id))}</small></div><b class="money">${cad(w.total)}</b>
+      ${WST(w)==='declined'?`<button class="btn ghost sm" data-act="web-undecline" data-id="${esc(w.id)}">Back to pending</button>`:''}</div>`).join('')}</div></details>`}
+/* Review an online order in the sale form: lines at the prices the customer was shown. */
+function openWebReview(id){const w=webOf(id);if(!w||WST(w)!=='pending')return toast('That order isn’t pending any more');
+  if(S.sales.some(s=>s.id===w.id))return toast('This order is already in your open orders');
+  const lines=[],miss=[];
+  (w.items||[]).forEach(it=>{const pid=onlineLink(it.k);if(!pid){miss.push(`${num(it.q)} × ${it.n} ${it.s}`);return}
+    lines.push({pid,qty:String(num(it.q)),price:String(w.deal==='mm'?num(it.p):num(it.u)),lots:null})});
+  SF={id:null,web:w.id,webMiss:miss,customer:String(w.name||'').trim(),date:today(),pick:'',qty:'1',price:'',lines,discount:String(w.deal==='level'?num(w.discountPct):0),note:'',loc:MAIN_LOC,mm:w.deal==='mm'};
+  SF.seen=new Set();SF.lotEdit=null;SF.levelKey=custKey(SF.customer);SF.discAuto=false;
+  openSheet('Online order',renderSF)}
+function sfWebNote(){const w=webOf(SF.web);if(!w)return'';
+  return `<div class="okbox"><b>Online order from ${esc(w.name)}</b><div>${esc(w.phone)} · ${esc(w.email)} · sent ${esc(webWhen(w))}<br>Priced as sent: ${dealTxt(w)} · ${cad(w.total)}</div>
+    <div>Check the stock and change anything you need. <b>Confirm order</b> saves it as an open order (awaiting pickup) and emails ${esc(w.email)} the order confirmation${SHOPCFG.mailUrl?'':' <span class="warn">— email isn’t set up yet (Online orders setup)</span>'}.</div></div>
+    ${SF.webMiss&&SF.webMiss.length?`<div class="warnbox"><b>Not added: ${esc(SF.webMiss.join(', '))}</b><div>${SF.webMiss.length>1?'These aren’t':'This isn’t'} linked to one of your items. Add the right item below.</div></div>`:''}`}
+const sfMmChip=()=>`<div class="chips"><button class="chip" data-act="sf-mm" aria-pressed="${!!SF.mm}">Mix &amp; match · ${MM_PCT}% off peptides</button></div>
+  ${SF.mm&&sfPepCount()<MM_MIN?`<div class="warn">Only ${sfPepCount()} peptides now — mix &amp; match is for ${MM_MIN} or more. Tap it to turn it off.</div>`:''}`;
+const sfPepCount=()=>sum(SF.lines.filter(l=>isPep(l.pid)),l=>l.qty);
+const sfUnit=l=>SF&&SF.mm&&isPep(l.pid)?r2(num(l.price)*(100-MM_PCT)/100):num(l.price);
+/* What changed between what the customer sent and the confirmed order */
+function webChanges(w,s){const out=[],orig=new Map(),now=new Map();
+  (w.items||[]).forEach(it=>{const k=onlineLink(it.k)||('k:'+it.k),o=orig.get(k)||{name:`${it.n} ${it.s}`,q:0};o.q+=num(it.q);orig.set(k,o)});
+  (s.items||[]).forEach(i=>{const o=now.get(i.productId)||{name:i.name,q:0};o.q+=num(i.qty);now.set(i.productId,o)});
+  for(const [k,o] of orig){const n=now.get(k);if(!n)out.push(`${o.name}: removed (you ordered ${o.q})`);else if(n.q!==o.q)out.push(`${o.name}: ${o.q} → ${n.q}`)}
+  for(const [k,n] of now)if(!orig.has(k))out.push(`${n.name}: added (${n.q})`);
+  if(Math.abs(num(w.total)-num(s.total))>0.004)out.push(`Total: ${cad(w.total)} → ${cad(s.total)}`);
+  return out}
+const blobB64=b=>new Promise((res,rej)=>{const r=new FileReader();r.onload=()=>res(String(r.result).split(',')[1]||'');r.onerror=rej;r.readAsDataURL(b)});
+function confirmMail(s,ch){const reg=sum(s.items||[],i=>num(i.qty)*num(i.mm&&i.list!=null?i.list:i.unitPrice)),mm=r2(reg-num(s.subtotal));
+  const short=Object.fromEntries(shortages(saleLines(s),s.id).map(x=>[x.pid,x.short]));
+  const td='padding:6px 8px;border-bottom:1px solid #d9e4ec';
+  const rows=(s.items||[]).map(i=>`<tr><td style="${td}">${esc(i.name)}${short[i.productId]?`<br><small style="color:#b06d00">${short[i.productId]} on order, not in stock yet</small>`:''}</td><td style="${td};text-align:center">${num(i.qty)}</td><td style="${td};text-align:right">${cad(i.unitPrice)}</td><td style="${td};text-align:right">${cad(num(i.qty)*num(i.unitPrice))}</td></tr>`).join('');
+  const first=String(s.customer||'').trim().split(/\s+/)[0]||'there',no=docNo(s.id);
+  const html=`<div style="font-family:Arial,sans-serif;color:#12204a;max-width:620px">
+<p>Hi ${esc(first)},</p><p><b>Your order is confirmed and awaiting pickup.</b> Your order confirmation is attached.</p>
+${ch.length?`<p style="margin:14px 0 6px"><b>We made a few changes to your order:</b></p><ul style="margin:0 0 14px">${ch.map(c=>`<li>${esc(c)}</li>`).join('')}</ul>`:''}
+<p style="margin:14px 0 6px;color:#5d6b86">Order #${esc(no)}</p>
+<table style="border-collapse:collapse;width:100%;font-size:14px"><tr style="background:#eef5f9"><th style="padding:6px 8px;text-align:left">Item</th><th style="padding:6px 8px">Qty</th><th style="padding:6px 8px;text-align:right">Price</th><th style="padding:6px 8px;text-align:right">Total</th></tr>${rows}</table>
+${mm>0.004?`<p style="text-align:right;margin:10px 0 0;color:#1a8a5a">Includes mix &amp; match ${MM_PCT}% off peptides · you save ${cad(mm)}</p>`:''}
+<p style="text-align:right;margin:10px 0 0">Subtotal ${cad(s.subtotal)}</p>
+${num(s.discountPct)?`<p style="text-align:right;margin:4px 0 0;color:#1a8a5a">Your discount ${pct(num(s.discountPct))} −${cad(s.discount)}</p>`:''}
+<p style="text-align:right;margin:6px 0 0;font-size:18px"><b>Total ${cad(s.total)} CAD</b></p>
+<p style="margin:18px 0 0">Questions? Just reply to this email.</p>
+<p style="margin:4px 0 0">Nova Peptide Research</p>
+<p style="margin:18px 0 0;font-size:11px;color:#5d6b86;letter-spacing:.06em">FOR RESEARCH PURPOSES ONLY · NOT FOR HUMAN USE</p></div>`;
+  const text=`Hi ${first},\n\nYour order is confirmed and awaiting pickup. Your order confirmation is attached.\n${ch.length?`\nWe made a few changes to your order:\n${ch.map(c=>'- '+c).join('\n')}\n`:''}\nOrder #${no}\n${(s.items||[]).map(i=>`${num(i.qty)} x ${i.name} @ ${cad(i.unitPrice)}`).join('\n')}\nTotal ${cad(s.total)} CAD\n\nQuestions? Just reply to this email.\nNova Peptide Research`;
+  return{subject:`Your Nova order is confirmed · #${no}`,html,text}}
+async function sendConfirm(id){const s=S.sales.find(x=>x.id===id);if(!s)return{ok:false,error:'Order not found'};
+  if(!s.email)return{ok:false,error:'This order has no email address'};
+  if(!SHOPCFG.mailUrl||!SHOPCFG.mailKey)return{ok:false,error:'Email isn’t set up yet. Open Sales › Online orders setup.'};
+  const w=webOf(s.web),ch=w?webChanges(w,s):[];
+  let img='';try{img=await blobB64(await makeDoc(s,'order'))}catch(_){}
+  const m=confirmMail(s,ch);
+  try{const r=await fetch(SHOPCFG.mailUrl,{method:'POST',body:JSON.stringify({t:'confirm',key:SHOPCFG.mailKey,to:s.email,subject:m.subject,html:m.html,text:m.text,img,file:`Nova-order-${docNo(s.id)}.jpg`})});
+    const j=await r.json().catch(()=>({ok:false,error:'The email script didn’t answer properly. Check its web app address.'}));if(!j.ok)return{ok:false,error:j.error||'The email didn’t send'}}
+  catch(e){return{ok:false,error:'Couldn’t reach the email script — check your connection'}}
+  const s2=S.sales.find(x=>x.id===id);if(s2){s2.emailedAt=Date.now();commit()}return{ok:true,changes:ch}}
+let WM=null;
+async function mailSheet(id,title){WM={id,state:'sending'};const s=S.sales.find(x=>x.id===id);
+  const draw=()=>{const s2=S.sales.find(x=>x.id===id)||s;body().innerHTML=`<div class="${WM.state==='fail'?'warnbox':'okbox'}"><b>${esc(s2.customer)} · ${cad(s2.total)}</b>
+    <div>${WM.state==='sending'?`Sending the order confirmation to ${esc(s2.email)}…`:WM.state==='ok'?`Emailed to <b>${esc(s2.email)}</b> ✓${WM.ch&&WM.ch.length?`<br>Changes listed in the email: ${esc(WM.ch.join('; '))}`:'<br>No changes from what they ordered.'}`:`The email didn’t send: ${esc(WM.err)}`}</div>
+    <div class="note">The order is saved as an open order (awaiting pickup) either way.</div></div>
+    ${WM.state==='fail'?`<button class="btn primary block" data-act="web-mail" data-id="${esc(id)}">Try again</button>`:''}
+    <button class="btn ${WM.state==='fail'?'':'primary'} block" data-act="doc" data-kind="order" data-id="${esc(id)}">Order confirmation (JPEG)</button>
+    <button class="btn ghost block" data-act="close">Done</button>`};
+  openSheet(title||'Order confirmed',draw);
+  const r=await sendConfirm(id);if(!WM||WM.id!==id)return;WM.state=r.ok?'ok':'fail';WM.err=r.error;WM.ch=r.changes;if(!$('#sheet').hidden)draw()}
+/* ---------- Online orders setup ---------- */
+const DASH_URL=()=>location.origin+location.pathname.replace(/index\.html$/,'');
+const rulesText=email=>`rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // You (signed in with Google) can read and change everything.
+    match /{document=**} {
+      allow read, write: if request.auth != null
+        && request.auth.token.email_verified == true
+        && request.auth.token.email.lower() == "${String(email||'').toLowerCase()}";
+    }
+    // Calculator app: anyone can read the stock summary (In stock / Low / Out, no counts)…
+    match /shop/stock { allow get: if true; }
+    // …and look up one price level by its code (made from the exact name; the list can't be read).
+    match /shopLevels/{code} { allow get: if true; }
+    // Customers can send a new order, but can't read, change or delete any order.
+    match /webOrders/{id} {
+      allow create: if id.matches('^w[a-z0-9]{10,40}$')
+        && request.resource.data.keys().hasOnly(['v','no','name','phone','email','items','deal','discountPct','subtotal','discount','total','status','createdAt'])
+        && request.resource.data.status == 'pending'
+        && request.resource.data.name is string && request.resource.data.name.size() > 0 && request.resource.data.name.size() <= 80
+        && request.resource.data.phone is string && request.resource.data.phone.size() <= 30
+        && request.resource.data.email is string && request.resource.data.email.size() <= 120
+        && request.resource.data.email.matches('^[^@ ]+@[^@ ]+[.][^@ ]+$')
+        && request.resource.data.items is list && request.resource.data.items.size() > 0 && request.resource.data.items.size() <= 40
+        && request.resource.data.total is number && request.resource.data.total >= 0 && request.resource.data.total < 100000;
+    }
+  }
+}`;
+const scriptText=()=>GS_TEMPLATE.replace('__KEY__',SHOPCFG.mailKey||'').replace('__DASHBOARD__',DASH_URL());
+let SH=null;
+function openShop(){if(!SHOPCFG_LOADED||!ready())return toast('Still loading — try again in a moment');SH={url:SHOPCFG.mailUrl||'',show:null,test:''};openSheet('Online orders setup',renderShop)}
+function renderShop(){if(!SH)return;const st=shopStock(),unl=ONLINE.filter(e=>!onlineLink(e.k));
+  const pillOf=k=>st[k]==='in'?'<span class="pill ok">In stock</span>':st[k]==='low'?'<span class="pill low">Low stock</span>':st[k]==='out'?'<span class="pill out">Out of stock</span>':'<span class="pill neu">Not linked</span>';
+  const opts=k=>{const cur=(SHOPCFG.links||{})[k]||'';const auto=cur?null:onlineLink(k);
+    return `<option value="">${auto?`Auto: ${esc(label(prod(auto)))}`:'Auto: no match'}</option><option value="-" ${cur==='-'?'selected':''}>Not linked (no stock shown)</option>${sortedProducts().map(p=>`<option value="${esc(p.id)}" ${cur===p.id?'selected':''}>${esc(label(p))}</option>`).join('')}`};
+  body().innerHTML=`<div class="note">Customers order from the calculator app’s <b>Order</b> tab. They see <b>In stock</b>, <b>Low stock</b> (3 or fewer available) or <b>Out of stock</b>, never the counts. Orders arrive in <b>Sales</b> as pending and hold their stock until you confirm or decline them.</div>
+  <h2>1 · Firebase rules</h2>
+  <div class="note">Do this once. In Firebase go to <b>Firestore Database → Rules</b>, replace everything with the rules below, and tap <b>Publish</b>. They keep your records private and only add what the Order tab needs.</div>
+  <textarea class="inp" id="sh-rules" readonly rows="8" style="font:12px/1.4 ui-monospace,monospace;width:100%">${esc(rulesText(window.NovaCloud?.user()?.email||''))}</textarea>
+  <button class="btn block" data-act="sh-copy" data-t="sh-rules">Copy rules</button>
+  <h2>2 · Email</h2>
+  <div class="note">${SHOPCFG.mailUrl&&SHOPCFG.mailKey?'<span class="pill paid">Set up</span> New orders are emailed to you, and Confirm order emails the customer.':'<span class="pill unpaid">Not set up</span> A small Google Apps Script in your Nova Gmail sends the emails, from your own address (free, about 100 a day).'}</div>
+  ${SH.show==='script'?`<ol class="note" style="padding-left:18px;margin:0">
+    <li>Signed in to your <b>Nova Gmail</b>, open <b>script.google.com</b> and tap <b>New project</b>.</li>
+    <li>Delete what’s there, paste the script below, and save it (name it <b>Nova order emails</b>).</li>
+    <li>Tap <b>Deploy → New deployment</b>, choose type <b>Web app</b>. Execute as: <b>Me</b>. Who has access: <b>Anyone</b>. Tap <b>Deploy</b>.</li>
+    <li>Allow access when Google asks (if it says the app isn’t verified: <b>Advanced → Go to Nova order emails</b>). It’s your own script.</li>
+    <li>Copy the <b>Web app URL</b> and paste it below, then tap Save and Send a test email.</li></ol>
+    <textarea class="inp" id="sh-script" readonly rows="8" style="font:12px/1.4 ui-monospace,monospace;width:100%">${esc(scriptText())}</textarea>
+    <button class="btn block" data-act="sh-copy" data-t="sh-script">Copy script</button>
+    <div class="note">The script has a private key that matches this dashboard. Don’t share it. If you ever copy it again, update the script in Apps Script and deploy a new version.</div>`
+  :`<button class="btn block" data-act="sh-script">${SHOPCFG.mailKey?'Show the email script':'Get the email script'}</button>`}
+  <label class="field"><span>Web app URL (from Apps Script)</span><input class="inp" id="sh-url" data-sh="url" value="${esc(SH.url)}" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off" spellcheck="false"></label>
+  <div class="grid2"><button class="btn primary" data-act="sh-url">Save</button><button class="btn" data-act="sh-test" ${SHOPCFG.mailUrl&&SHOPCFG.mailKey?'':'disabled'}>Send a test email</button></div>
+  ${SH.test?`<div class="${SH.test.startsWith('✓')?'okbox':'warnbox'}">${esc(SH.test)}</div>`:''}
+  <h2>3 · What customers see</h2>
+  <div class="note">${PUB.at?`Last published ${esc(fmtDate(ymd(new Date(PUB.at))))} ${esc(new Date(PUB.at).toLocaleTimeString('en-CA',{hour:'numeric',minute:'2-digit'}))} · `:'Not published yet · '}Stock and price levels update by themselves whenever you save something here (opening the app never changes anything). Price levels come from <b>+ Price level</b> on each customer, matched to the exact name a customer types (capitals and extra spaces don’t matter).</div>
+  <button class="btn primary block" data-act="sh-pub">Publish stock &amp; price levels now</button>
+  ${unl.length?`<div class="warn">${plural(unl.length,'price-list item')} ${unl.length>1?'aren’t':'isn’t'} linked to one of your items, so customers won’t see stock for ${unl.length>1?'them':'it'}. Pick the matching item below.</div>`:''}
+  <div class="panel">${ONLINE.map(e=>`<div class="lineform"><div class="top-row"><b style="flex:1">${esc(e.n)} ${esc(e.s)}${e.anc?' <small class="note">ancillary</small>':''}</b>${pillOf(e.k)}</div>
+    <select class="inp" data-shlink="${esc(e.k)}" aria-label="Dashboard item for ${esc(e.n)} ${esc(e.s)}">${opts(e.k)}</select></div>`).join('')}</div>
+  <div class="note">Prices and the list itself come from the calculator’s price list. Mix &amp; match: ${MM_PCT}% off the peptides when an order has ${MM_MIN} or more (ancillaries don’t count); a customer with a price level gets whichever saves them more.</div>
+  <button class="btn ghost block" data-act="close">Done</button>`}
+
+/* The Google Apps Script Conan pastes into script.google.com (key and dashboard link are filled in when shown). */
+const GS_TEMPLATE="// Nova Peptide Research · order emails\n// Sends Conan an email for each new online order from the calculator app,\n// and sends customers their \"order confirmed\" email from the Nova Dashboard.\n// It runs inside the Nova Gmail account, so every email comes from that address.\n// Set up from the Nova Dashboard: Sales › Online orders setup.\n\nconst KEY = '__KEY__';             // must match the Nova Dashboard (do not share)\nconst DASHBOARD = '__DASHBOARD__'; // link in the new-order email\n\nfunction doGet() {\n  return ContentService.createTextOutput('Nova order emails are running.');\n}\n\nfunction doPost(e) {\n  let out;\n  try {\n    const j = JSON.parse(e.postData.contents);\n    if (j.t === 'order') out = newOrder_(j.order);\n    else if (j.key !== KEY) out = { ok: false, error: 'The key does not match. Copy the script again from the Nova Dashboard.' };\n    else if (j.t === 'confirm') out = confirm_(j);\n    else if (j.t === 'test') out = test_();\n    else out = { ok: false, error: 'Unknown request' };\n  } catch (err) {\n    out = { ok: false, error: String((err && err.message) || err) };\n  }\n  return ContentService.createTextOutput(JSON.stringify(out)).setMimeType(ContentService.MimeType.JSON);\n}\n\nconst esc_ = s => String(s == null ? '' : s).replace(/[&<>\"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;', \"'\": '&#39;' }[c]));\nconst money_ = n => 'CA$' + (Math.round(Number(n || 0) * 100) / 100).toFixed(2);\nconst isEmail_ = s => typeof s === 'string' && s.length <= 120 && /^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$/.test(s);\nconst cut_ = (s, n) => String(s == null ? '' : s).slice(0, n);\nconst me_ = () => Session.getEffectiveUser().getEmail();\n\n// New order from the calculator app: email Conan only.\nfunction newOrder_(o) {\n  if (!o || typeof o !== 'object') throw new Error('No order');\n  const items = Array.isArray(o.items) ? o.items.slice(0, 40) : [];\n  if (!items.length) throw new Error('No items');\n  const cache = CacheService.getScriptCache(), n = Number(cache.get('orders') || 0);\n  if (n >= 30) throw new Error('Too many orders in the last hour');\n  cache.put('orders', String(n + 1), 3600);\n\n  const deal = o.deal === 'mm' ? 'Mix & match · 20% off peptides'\n    : o.deal === 'level' ? 'Customer pricing' + (Number(o.discountPct) ? ' · ' + Number(o.discountPct) + '% off' : '')\n    : '';\n  const rows = items.map(i => '<tr><td style=\"padding:6px 8px;border-bottom:1px solid #d9e4ec\">' + esc_(cut_(i.n, 60)) + ' ' + esc_(cut_(i.s, 30)) +\n    '</td><td style=\"padding:6px 8px;border-bottom:1px solid #d9e4ec;text-align:center\">' + Number(i.q || 0) +\n    '</td><td style=\"padding:6px 8px;border-bottom:1px solid #d9e4ec;text-align:right\">' + money_(i.u) +\n    '</td><td style=\"padding:6px 8px;border-bottom:1px solid #d9e4ec;text-align:right\">' + money_(Number(i.q || 0) * Number(i.u || 0)) + '</td></tr>').join('');\n  const name = cut_(o.name, 80), no = cut_(o.no, 20);\n  const html = '<div style=\"font-family:Arial,sans-serif;color:#12204a;max-width:620px\">' +\n    '<h2 style=\"margin:0 0 4px\">New online order ' + esc_(no) + '</h2>' +\n    '<p style=\"margin:0 0 14px;color:#5d6b86\">Pending in your Nova Dashboard until you confirm it.</p>' +\n    '<p style=\"margin:0 0 14px\"><b>' + esc_(name) + '</b><br>' + esc_(cut_(o.phone, 30)) + '<br>' + esc_(cut_(o.email, 120)) + '</p>' +\n    '<table style=\"border-collapse:collapse;width:100%;font-size:14px\"><tr style=\"background:#eef5f9\"><th style=\"padding:6px 8px;text-align:left\">Item</th><th style=\"padding:6px 8px\">Qty</th><th style=\"padding:6px 8px;text-align:right\">Price</th><th style=\"padding:6px 8px;text-align:right\">Total</th></tr>' + rows + '</table>' +\n    '<p style=\"text-align:right;margin:12px 0 0\">Subtotal ' + money_(o.subtotal) + '</p>' +\n    (Number(o.discount) ? '<p style=\"text-align:right;margin:4px 0 0\">Discount ' + Number(o.discountPct) + '% −' + money_(o.discount) + '</p>' : '') +\n    (deal ? '<p style=\"text-align:right;margin:4px 0 0;color:#1a8a5a\">' + esc_(deal) + '</p>' : '') +\n    '<p style=\"text-align:right;margin:6px 0 0;font-size:18px\"><b>Total ' + money_(o.total) + '</b></p>' +\n    (DASHBOARD ? '<p style=\"margin:18px 0 0\"><a href=\"' + esc_(DASHBOARD) + '#sales\">Open the Nova Dashboard to review and confirm it</a></p>' : '') +\n    '</div>';\n  const text = 'New online order ' + no + ' from ' + name + ' (' + cut_(o.phone, 30) + ', ' + cut_(o.email, 120) + ')\\n' +\n    items.map(i => Number(i.q || 0) + ' x ' + cut_(i.n, 60) + ' ' + cut_(i.s, 30) + ' @ ' + money_(i.u)).join('\\n') +\n    '\\nTotal ' + money_(o.total) + (deal ? ' (' + deal + ')' : '');\n  const opts = { htmlBody: html, name: 'Nova online orders' };\n  if (isEmail_(o.email)) opts.replyTo = o.email;\n  GmailApp.sendEmail(me_(), 'New online order ' + no + ' · ' + name + ' · ' + money_(o.total), text, opts);\n  return { ok: true };\n}\n\n// Order confirmed in the Nova Dashboard: email the customer, with the order confirmation attached.\nfunction confirm_(j) {\n  if (!isEmail_(j.to)) throw new Error('That email address doesn’t look right');\n  const opts = { htmlBody: cut_(j.html, 200000), name: 'Nova Peptide Research', replyTo: me_() };\n  if (j.img) opts.attachments = [Utilities.newBlob(Utilities.base64Decode(String(j.img)), 'image/jpeg', cut_(j.file || 'Nova-order.jpg', 80))];\n  GmailApp.sendEmail(j.to, cut_(j.subject, 200), cut_(j.text, 20000), opts);\n  return { ok: true };\n}\n\nfunction test_() {\n  GmailApp.sendEmail(me_(), 'Nova order emails are working', 'This test came from the Nova Dashboard. Online order emails are set up.', { name: 'Nova online orders' });\n  return { ok: true, to: me_() };\n}\n";
+
 /* ---------- storage: your Firebase database (Firestore, via cloud.js) ----------
    Rules (Conan, 2026-10-29): opening the app never writes anything. Records are saved exactly as entered;
    a save writes only the records that changed. Nothing is migrated, topped up or "fixed" on load. */
-const COLS=['products','purchases','sales','adjustments','loans','counts','moves','locations','customers'];
+const COLS=['products','purchases','sales','adjustments','loans','counts','moves','locations','customers','webOrders'];
 /* The app is ready once the original four collections and photos are in. loans and counts (v4.5), moves and locations (v4.7) load alongside;
    a collection is only ever saved after it has loaded, so nothing can be overwritten by an empty list. */
 const CORE=['products','purchases','sales','adjustments'];
 let DB=null,DL=null;
-const SYNC={products:new Map(),purchases:new Map(),sales:new Map(),adjustments:new Map(),loans:new Map(),counts:new Map(),moves:new Map(),locations:new Map(),customers:new Map(),photos:new Map(),fx:null,meta:null};
+const SYNC={products:new Map(),purchases:new Map(),sales:new Map(),adjustments:new Map(),loans:new Map(),counts:new Map(),moves:new Map(),locations:new Map(),customers:new Map(),webOrders:new Map(),photos:new Map(),fx:null,meta:null};
 const LOADED=new Set();
 const canon=v=>JSON.stringify(v,(k,x)=>x&&typeof x==='object'&&!Array.isArray(x)?Object.keys(x).sort().reduce((o,kk)=>(o[kk]=x[kk],o),{}):x);
 const clone=v=>JSON.parse(JSON.stringify(v));
@@ -2407,7 +2647,7 @@ async function commit(){
   const meta={cleared:!!S.cleared};if(canon(meta)!==SYNC.meta&&(S.cleared||SYNC.meta)){jobs.push(()=>DB.doc('settings/meta').set(meta));SYNC.meta=canon(meta)}
   if(!jobs.length)return true;
   writing++;const big=jobs.length>8;
-  try{await pool(jobs,big?(d,n)=>showProgress(`Saving ${d} of ${n}…`):null);writeErr=false;if(big)showProgress('');return true}
+  try{await pool(jobs,big?(d,n)=>showProgress(`Saving ${d} of ${n}…`):null);writeErr=false;if(big)showProgress('');publishShop();return true}
   catch(e){writeErr=true;showProgress('');toast(e?.code==='permission-denied'?'This account isn’t allowed to save — check your Firebase rules':(e?.code==='quota_exceeded'||e?.code==='resource-exhausted')?'Firebase daily limit reached — try again tomorrow':'Couldn’t save — check your connection. Your change will show again once it saves.');return false}
   finally{writing--;render()}
 }
@@ -2419,6 +2659,10 @@ function subscribe(){
     SYNC[c]=new Map(S[c].map(r=>[r.id,canon(r)]));LOADED.add(c);render()},onErr(c)));
   DB.collection('photos').onSnapshot(snap=>{S.photos={};SYNC.photos=new Map();snap.docs.forEach(d=>{const v=d.data()?.data;if(typeof v==='string'){S.photos[d.id]=v;SYNC.photos.set(d.id,v)}});LOADED.add('photos');render()},onErr('photos'));
   DB.doc('settings/fx').onSnapshot(d=>{FX_STORED=d.exists?clone(d.data()):null;pickFx()},()=>{});
+  // v5.7: online orders setup and what's published for the calculator (read only here; written only after a save)
+  DB.doc('settings/shop').onSnapshot(d=>{const x=d.exists?clone(d.data()):{};SHOPCFG={links:x.links&&typeof x.links==='object'?x.links:{},mailUrl:String(x.mailUrl||''),mailKey:String(x.mailKey||'')};SHOPCFG_LOADED=true;if(S.tab==='sales')render()},()=>{});
+  DB.doc('shop/stock').onSnapshot(d=>{const x=d.exists?d.data():null;PUB.stock=x?canon({v:x.v,st:x.st||{},mail:x.mail||''}):null;PUB.at=x?num(x.at):0},()=>{});
+  DB.collection('shopLevels').onSnapshot(snap=>{PUB.levels=new Map(snap.docs.map(d=>[d.id,canon(d.data())]))},()=>{});
   DB.doc('settings/meta').onSnapshot(d=>{const m=d.exists?d.data():null;S.cleared=!!m?.cleared;SYNC.meta=m?canon({cleared:!!m.cleared}):null},()=>{});
 }
 /* v4.8: a new photo keeps the whole item (no square crop), the background is brightened to white, and the item is centred. */
@@ -2465,7 +2709,7 @@ function showFile(blob,name){
 }
 function exportBackup(){
   try{localStorage.setItem(BK_KEY,today())}catch(_){}setTimeout(()=>{try{render()}catch(_){}},0);
-  return saveBlob(new Blob([JSON.stringify({version:3,exportedAt:new Date().toISOString(),cleared:S.cleared,products:S.products,purchases:S.purchases,sales:S.sales,adjustments:S.adjustments,loans:S.loans,counts:S.counts,moves:S.moves,locations:S.locations,customers:S.customers,fx:S.fx,photos:S.photos},null,1)],{type:'application/json'}),'nova-dashboard-backup-'+today()+'.json');
+  return saveBlob(new Blob([JSON.stringify({version:3,exportedAt:new Date().toISOString(),cleared:S.cleared,products:S.products,purchases:S.purchases,sales:S.sales,adjustments:S.adjustments,loans:S.loans,counts:S.counts,moves:S.moves,locations:S.locations,customers:S.customers,webOrders:S.webOrders,fx:S.fx,photos:S.photos},null,1)],{type:'application/json'}),'nova-dashboard-backup-'+today()+'.json');
 }
 let FX_STORED=null,FX_LIVE=null;
 /* Use the rate he saved himself today; otherwise the live rate. The live rate is never written. */
