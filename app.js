@@ -1389,7 +1389,7 @@ function renderPF(){
   <div class="grid2"><label class="field"><span>Date</span><input type="date" id="pf-date" data-pf="date" value="${esc(PF.date)}"></label>
   <label class="field"><span>Supplier (optional)</span><input id="pf-sup" data-pf="supplier" value="${esc(PF.supplier)}" placeholder="Supplier"></label></div>
   <label class="field"><span>Exchange rate for this order · 1 USD =</span><input id="pf-fx" data-pf="fx" inputmode="decimal" value="${esc(PF.fx)}"></label>
-  <div class="note">${S.fx?`Today’s rate ${num(S.fx.rate).toFixed(4)} (as of ${esc(fmtDate(S.fx.asOf))}) is filled in. Change it if your card charged a different rate. It stays locked to this order.`:'Enter the USD → CAD rate for this order.'}</div>
+  <div class="note">${S.fx?`Your current rate ${num(S.fx.rate).toFixed(4)} (as of ${esc(fmtDate(S.fx.asOf))}) is filled in; tap ↻ at the top to refresh it. Change it if your card charged a different rate. It stays locked to this order.`:'Enter the USD → CAD rate for this order.'}</div>
   <h2>Items</h2>
   ${PF.lines.map((l,i)=>{const p=prod(l.pid),cl=c.lines[i];
     if(NI&&NI.line===i)return newItemForm();
@@ -1758,7 +1758,8 @@ function openFx(){
   const f={rate:S.fx?String(S.fx.rate):'',asOf:today()};
   openSheet('Rate & backup',()=>{body().innerHTML=`
   <h2>Exchange rate</h2>
-  <div class="note">${S.fx?`Current rate ${num(S.fx.rate).toFixed(4)} CAD per USD, as of ${esc(fmtDate(S.fx.asOf))}${S.fx.source?` (${esc(S.fx.source)})`:''}. ${S.fx.source==='manual'?'You set this rate yourself today.':'The live rate is fetched each time the app opens (it isn’t saved unless you save it below).'} New purchases start with this rate; past purchases keep the rate they were saved with.`:'No rate saved yet.'}</div>
+  <div class="note">${S.fx?`Current rate ${num(S.fx.rate).toFixed(4)} CAD per USD, as of ${esc(fmtDate(S.fx.asOf))}${S.fx.source?` (${S.fx.source==='manual'?'set by you':esc(S.fx.source)})`:''}.`:'No rate saved yet.'} The rate only changes when you tap Refresh or save one below. New purchases start with this rate; past purchases keep the rate they were saved with.</div>
+  <button class="btn block fx-ref" data-act="fx-refresh"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg>Refresh rate (today’s USD → CAD)</button>
   <label class="field"><span>Or set it yourself · 1 USD = ? CAD</span><input id="fx-rate" inputmode="decimal" value="${esc(f.rate)}"></label>
   <label class="field"><span>As of</span><input id="fx-date" type="date" value="${esc(f.asOf)}"></label>
   <button class="btn primary block" data-act="fx-save">Save rate</button>
@@ -2221,6 +2222,7 @@ document.addEventListener('click',e=>{
     case 'close':closeSheet();break;
     case 'explain':explain(b.dataset.k);break;
     case 'fx':openFx();break;
+    case 'fx-refresh':refreshFx();break;
     case 'signout':if(window.NovaCloud)window.NovaCloud.signOut();break;
     case 'doc-share':shareDoc(b);break;
     case 'doc-dl':if(DOCF)saveBlob(DOCF.blob,DOCF.name);break;
@@ -2753,25 +2755,38 @@ function exportBackup(){
   try{localStorage.setItem(BK_KEY,today())}catch(_){}setTimeout(()=>{try{render()}catch(_){}},0);
   return saveBlob(new Blob([JSON.stringify({version:3,exportedAt:new Date().toISOString(),cleared:S.cleared,products:S.products,purchases:S.purchases,sales:S.sales,adjustments:S.adjustments,loans:S.loans,counts:S.counts,moves:S.moves,locations:S.locations,customers:S.customers,webOrders:S.webOrders,fx:S.fx,photos:S.photos},null,1)],{type:'application/json'}),'nova-dashboard-backup-'+today()+'.json');
 }
-let FX_STORED=null,FX_LIVE=null;
-/* Use the rate he saved himself today; otherwise the live rate. The live rate is never written. */
+let FX_STORED=null,FX_BUSY=false;
+/* v5.9 (Conan, 2026-12-14): the rate is never fetched on its own. It is the saved rate (settings/fx); tapping ↻ fetches today's rate and saves it. */
 function pickFx(){
-  const st=FX_STORED,lv=FX_LIVE;
-  S.fx=st&&(st.source==='manual'&&st.asOf===today()||!lv)?st:(lv||st||null);
+  S.fx=FX_STORED||null;
   SYNC.fx=S.fx?canon(S.fx):null;renderHeader();
 }
-async function loadLiveFx(){
+async function fetchFx(){
   const srcs=[['https://api.frankfurter.dev/v1/latest?base=USD&symbols=CAD',j=>[j.rates?.CAD,j.date],'Frankfurter (ECB)'],
     ['https://api.frankfurter.app/latest?from=USD&to=CAD',j=>[j.rates?.CAD,j.date],'Frankfurter (ECB)'],
     ['https://open.er-api.com/v6/latest/USD',j=>[j.rates?.CAD,new Date((j.time_last_update_unix||0)*1000).toISOString().slice(0,10)],'open.er-api.com']];
   for(const [u,f,src] of srcs){try{const r=await fetch(u,{cache:'no-store'});if(!r.ok)continue;const [rate,asOf]=f(await r.json());
-    if(rate>0){FX_LIVE={rate:Math.round(rate*10000)/10000,asOf:asOf||today(),source:src,fetchedAt:Date.now()};pickFx();return}}catch(_){}}
+    if(rate>0)return{rate:Math.round(rate*10000)/10000,asOf:asOf||today(),source:src,fetchedAt:Date.now()}}catch(_){}}
+  return null;
+}
+async function refreshFx(){
+  if(FX_BUSY)return;
+  if(!DB)return toast('Sign in to save changes');
+  if(!ready())return toast('Still loading your records — try again in a moment');
+  FX_BUSY=true;const bs=[...document.querySelectorAll('[data-act="fx-refresh"]')];
+  bs.forEach(b=>{b.classList.add('busy');b.disabled=true});
+  let fx=null;try{fx=await fetchFx()}finally{FX_BUSY=false;document.querySelectorAll('[data-act="fx-refresh"]').forEach(b=>{b.classList.remove('busy');b.disabled=false})}
+  if(!fx)return toast('Couldn’t get the rate. Check your connection, or set it yourself.');
+  const was=S.fx?num(S.fx.rate):null;
+  S.fx=fx;commit();
+  toast(was===fx.rate?`Rate unchanged · 1 USD = ${fx.rate.toFixed(4)} CAD`:`Rate updated · 1 USD = ${fx.rate.toFixed(4)} CAD`);
+  if($('#fx-rate'))openFx();
 }
 async function boot(){
   route();renderHeader();
   const c=await window.NovaCloudReady;
   DB=c.db;DL=c.downloads;
-  subscribe();loadLiveFx();
+  subscribe();
 }
 boot();
 

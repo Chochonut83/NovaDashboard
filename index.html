@@ -57,6 +57,15 @@ button,input,select,textarea{font:inherit;color:inherit}
 .fx{flex:none;border:1px solid var(--line);background:var(--surface-2);border-radius:999px;padding:6px 12px;cursor:pointer;text-align:right;line-height:1.15}
 .fx b{display:block;font-size:13px;font-variant-numeric:tabular-nums}
 .fx small{font-size:10px;color:var(--muted);letter-spacing:.04em}
+.fxr{flex:none;width:38px;height:38px;margin-left:-4px;border:1px solid var(--line);background:var(--surface-2);border-radius:50%;display:grid;place-items:center;cursor:pointer;color:var(--navy);padding:0}
+.fxr svg,.fx-ref svg{width:18px;height:18px}
+.fx-ref{display:flex;align-items:center;justify-content:center;gap:8px;margin-bottom:10px}
+.fxr.busy svg,.fx-ref.busy svg{animation:fxspin .8s linear infinite}
+.fxr:disabled,.fx-ref:disabled{opacity:.6;cursor:default}
+@keyframes fxspin{to{transform:rotate(360deg)}}
+@media (max-width:400px){.top-in{gap:8px}.brand{gap:8px}.brand img{height:34px}.wordmark b{font-size:15px}.wordmark small{letter-spacing:.26em}.fx{padding:5px 9px}.fx b{font-size:12px}.fxr{width:34px;height:34px}}
+.wordmark{overflow:hidden}
+@media (max-width:350px){.wordmark b{font-size:13.5px}.brand img{height:30px}}
 
 /* main */
 main{max-width:880px;margin:0 auto;padding-block:18px calc(var(--nav-h) + 28px + env(safe-area-inset-bottom,0px));padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));display:grid;gap:16px}
@@ -402,6 +411,7 @@ textarea.inp{min-height:84px;resize:vertical;font:inherit}
     <div class="wordmark"><b><em>NOVA</em> <span>PEPTIDE</span></b><small>Research</small></div>
   </div>
   <button class="fx" id="fxbtn" data-act="fx" aria-label="Exchange rate, Excel and backup"><b id="fxrate">—</b><small id="fxdate">USD → CAD</small></button>
+  <button class="fxr" id="fxref" data-act="fx-refresh" aria-label="Refresh exchange rate" title="Refresh exchange rate"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg></button>
 </div></header>
 
 <main id="view"></main>
