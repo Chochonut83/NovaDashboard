@@ -32,7 +32,14 @@ const prod=id=>S.products.find(p=>p.id===id);
 /* v5.4: a built-in photo is found by item id, or else by name + strength (NOVA_PHOTO_NAMES in photos.js) for items added with "+ Item". */
 const photoKey=p=>(String(p.name||'')+(p.strength||'')).toLowerCase().replace(/[^a-z0-9]/g,'').replace(/(mg|ml)$/,'');
 const builtinPhoto=p=>{if(!p)return null;const B=window.NOVA_PHOTOS||{};return B[p.id]||B[(window.NOVA_PHOTO_NAMES||{})[photoKey(p)]]||null};
-const photoOf=p=>p?(S.photos[p.id]||builtinPhoto(p)):null;
+/* v5.10 (Conan, 2026-12-21): 1ML 30GA Syringes show the 0.5ML 31GA Syringes' photo until they get one of their own.
+   The 0.5ML item is the one the price list links to (onlineLink), else the item whose name starts "0.5ML 31GA". Nothing is written. */
+const lettersOf=x=>String(x||'').toLowerCase().replace(/[^a-z0-9]/g,'');
+const photoBorrow=p=>{if(!/^1ml30ga/.test(lettersOf(p.name)))return null;
+  let src=null;try{src=prod(onlineLink('05ml31gasyringes100'))}catch(e){}
+  if(!src)src=S.products.find(q=>/^05ml31ga/.test(lettersOf(q.name)));
+  return src&&src.id!==p.id?(S.photos[src.id]||builtinPhoto(src)):null};
+const photoOf=p=>p?(S.photos[p.id]||builtinPhoto(p)||photoBorrow(p)):null;
 const label=p=>p?(p.name+(p.strength?' '+p.strength:'')):'Unknown item';
 /* Purchase discount % and credits (v4.4). Stored line costs stay as entered; the reduction is applied when reading.
    Purchases saved before v4.4 have neither field, so they read as 0 and nothing about them changes. */
@@ -2457,11 +2464,11 @@ window.addEventListener('hashchange',route);
 const plKey=(n,s)=>String((n||'')+(s||'')).toLowerCase().replace(/[^a-z0-9]/g,'');
 const ONLINE=[
   ['5-Amino-1MQ','50MG',0,''],['Cartalax','20MG',0,'cartalax-20'],['CJC-1295+Ipamorelin','5/5MG',0,'cjc-ipamorelin-10'],['DSIP','10MG',0,'dsip-10'],
-  ['Epithalon','10MG',0,'epithalon-10'],['Glutathione','1500MG',0,'glutathione-1500'],['KLOW','50/10/10/10 MG',0,'klow-80'],['Melanotan II','10MG',0,'melanotan-ii-10'],
+  ['Epithalon','10MG',0,'epithalon-10'],['Glutathione','1500MG',0,'glutathione-1500'],['KLOW','80 MG',0,'klow-80'],['Melanotan II','10MG',0,'melanotan-ii-10'],
   ['Mots-C','10MG',0,'mots-c-10'],['NAD+','500MG',0,'nad-500'],['PT-141','10MG',0,'pt-141-10'],['Retatrutide','10MG',0,'retatrutide-10'],
   ['Retatrutide','20MG',0,'retatrutide-20'],['Retatrutide','40MG',0,'retatrutide-40'],['Selank','10MG',0,'selank-10'],['Semax','10MG',0,'semax-10'],
   ['SS-31','50MG',0,'ss-31-50'],['Tesamorelin','10MG',0,'tesamorelin-10'],['Tirzepatide','10MG',0,'tirzepatide-10'],
-  ['0.5ML 31GA Syringes','100',1,''],['Acetic Acid','10ML',1,'acetic-acid-10'],['Alcohol Prep Pads','200',1,''],['BAC Water','30ML',1,'bac-water-30'],['Sterile Water','10ML',1,'']
+  ['0.5ML 31GA Syringes','100',1,''],['1ML 30GA Syringes','100',1,''],['Acetic Acid','10ML',1,'acetic-acid-10'],['Alcohol Prep Pads','200',1,''],['BAC Water','30ML',1,'bac-water-30'],['Sterile Water','10ML',1,'']
 ].map(([n,s,anc,id])=>({k:plKey(n,s),n,s,anc:!!anc,id}));
 const MM_MIN=10,MM_PCT=20;
 let SHOPCFG={links:{},mailUrl:'',mailKey:''},SHOPCFG_LOADED=false;
